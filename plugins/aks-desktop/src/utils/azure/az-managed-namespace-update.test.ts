@@ -3,24 +3,30 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ command: vi.fn(), token: vi.fn(), fetch: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  command: vi.fn(),
+  token: vi.fn(),
+  subscriptionCredential: vi.fn(),
+  fetch: vi.fn(),
+}));
 vi.mock('../shared/runCommandAsync', () => ({ runCommandAsync: mocks.command }));
 vi.mock('./az-cli-path', () => ({ getAzCommand: () => 'az' }));
 vi.mock('./az-token', async importOriginal => ({
   ...(await importOriginal<typeof import('./az-token')>()),
   azCliCredential: { getToken: mocks.token },
+  getSubscriptionCredential: mocks.subscriptionCredential,
 }));
 
 import { getManagedNamespaceDetails, updateManagedNamespace } from './az-namespaces';
 
 const scope = {
-  subscriptionId: 'subscription',
+  subscriptionId: '11111111-2222-3333-4444-555555555555',
   resourceGroup: 'group',
   clusterName: 'cluster',
   namespaceName: 'namespace',
 };
 const resource = () => ({
-  id: '/subscriptions/subscription/resourceGroups/group/providers/Microsoft.ContainerService/managedClusters/cluster/managedNamespaces/namespace',
+  id: `/subscriptions/${scope.subscriptionId}/resourceGroups/group/providers/Microsoft.ContainerService/managedClusters/cluster/managedNamespaces/namespace`,
   name: 'namespace',
   type: 'Microsoft.ContainerService/managedClusters/managedNamespaces',
   location: 'eastus',
@@ -63,7 +69,21 @@ function successfulPut(status = 200) {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  mocks.command.mockReset();
+  window.dispatchEvent(new CustomEvent('azure-auth-update'));
+  mocks.subscriptionCredential.mockReset().mockReturnValue({ getToken: mocks.token });
+  mocks.command.mockReset().mockImplementation(async (_command, args) => ({
+    stdout: JSON.stringify(
+      args[0] === 'cloud'
+        ? {
+            endpoints: {
+              resourceManager: 'https://management.azure.com/',
+              activeDirectoryResourceId: 'https://management.azure.com',
+            },
+          }
+        : { id: scope.subscriptionId, tenantId: 'target-tenant' }
+    ),
+    stderr: '',
+  }));
   mocks.fetch.mockReset();
   mocks.token.mockReset().mockResolvedValue({ token: 'test-token', expiresOnTimestamp: 9e12 });
   vi.stubGlobal('fetch', mocks.fetch);
@@ -71,13 +91,35 @@ beforeEach(() => {
 afterEach(() => {
   // Resource operations must be REST, never Azure CLI resource commands.
   for (const [, args] of mocks.command.mock.calls) {
-    expect(args).toEqual(['account', 'show', '-o', 'json']);
+    if (args[0] === 'cloud') {
+      expect(args).toEqual(['cloud', 'show', '--output', 'json']);
+      continue;
+    }
+    expect(args).toEqual([
+      'account',
+      'show',
+      '-o',
+      'json',
+      ...(args.length === 6 ? ['--subscription', expect.any(String)] : []),
+    ]);
   }
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('managed namespace REST update', () => {
+  test.each(['subscription', 'sub-other'])(
+    'rejects invalid subscription selector %s before account lookup',
+    async subscriptionId => {
+      await expect(updateManagedNamespace({ ...scope, subscriptionId })).rejects.toThrow(
+        'Subscription ID must be a GUID'
+      );
+      expect(mocks.command).not.toHaveBeenCalled();
+      expect(mocks.token).not.toHaveBeenCalled();
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    }
+  );
+
   test('returns full ARM details and encodes Unicode path segments', async () => {
     mocks.fetch.mockResolvedValueOnce(json(200, resource()));
     await expect(
@@ -85,7 +127,119 @@ describe('managed namespace REST update', () => {
     ).resolves.toEqual(resource());
     expect(request(0).url).toContain('/managedNamespaces/r%C3%A9sum%C3%A9%20%2F%3F%23?');
     expect(request(0).url).toContain('api-version=2026-01-01');
-    expect(mocks.command).not.toHaveBeenCalled();
+    expect(mocks.command).toHaveBeenCalledWith('az', [
+      'account',
+      'show',
+      '-o',
+      'json',
+      '--subscription',
+      scope.subscriptionId,
+    ]);
+    expect(mocks.token).toHaveBeenCalledWith(
+      ['https://management.azure.com/.default'],
+      expect.objectContaining({ tenantId: 'target-tenant' })
+    );
+  });
+
+  test.each(['azure-asyncoperation', 'location'])(
+    'uses the target subscription tenant for GET, PUT, %s polling and final GET',
+    async header => {
+      mocks.token.mockImplementation(async (_scope, options) => ({
+        token: options?.tenantId === 'target-tenant' ? 'target-token' : 'default-tenant-token',
+        expiresOnTimestamp: 9e12,
+      }));
+      mocks.fetch
+        .mockResolvedValueOnce(json(200, resource()))
+        .mockResolvedValueOnce(json(202, undefined, { [header]: '/operations/op' }))
+        .mockResolvedValueOnce(json(200, { status: 'Succeeded' }))
+        .mockResolvedValueOnce(json(200, resource()));
+
+      const result = updateManagedNamespace(scope);
+      await vi.runAllTimersAsync();
+      await expect(result).resolves.toEqual(resource());
+      expect(mocks.command).toHaveBeenCalledTimes(4);
+      expect(mocks.subscriptionCredential).toHaveBeenCalledExactlyOnceWith(scope.subscriptionId);
+      expect(mocks.token).toHaveBeenCalledTimes(1);
+      for (let index = 0; index < 4; index++) {
+        expect(request(index).headers).toMatchObject({ Authorization: 'Bearer target-token' });
+      }
+      expect(mocks.token).toHaveBeenCalledWith(
+        ['https://management.azure.com/.default'],
+        expect.objectContaining({ tenantId: 'target-tenant' })
+      );
+    }
+  );
+
+  test.each(['', '{malformed', '{"id":"subscription"}'])(
+    'aborts before tokens or HTTP when target account resolution fails: %s',
+    async stdout => {
+      successfulPut();
+      mocks.command.mockResolvedValue({ stdout, stderr: '' });
+      await expect(updateManagedNamespace(scope)).rejects.toThrow(/Not logged in|parse account/);
+      expect(mocks.token).not.toHaveBeenCalled();
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  test('propagates a target subscription lookup error without using the default tenant', async () => {
+    mocks.fetch.mockResolvedValueOnce(json(200, resource()));
+    mocks.command.mockResolvedValue({
+      stdout: '',
+      stderr: 'ERROR: The subscription does not exist in this account.',
+    });
+    await expect(getManagedNamespaceDetails(scope)).rejects.toThrow(/subscription does not exist/);
+    expect(mocks.token).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  test.each(['preparation', 'write'])(
+    'preserves an account lookup error during %s confirmation',
+    async phase => {
+      let accountReads = 0;
+      mocks.command.mockImplementation(async (_command, args) => {
+        if (args[0] === 'cloud') {
+          return {
+            stdout: JSON.stringify({
+              name: 'AzureCloud',
+              endpoints: {
+                resourceManager: 'https://management.azure.com/',
+                activeDirectoryResourceId: 'https://management.azure.com',
+              },
+            }),
+            stderr: '',
+          };
+        }
+        accountReads += 1;
+        const failedRead = phase === 'preparation' ? 2 : 3;
+        return accountReads === failedRead
+          ? { stdout: '', stderr: 'ERROR: account lookup temporarily unavailable' }
+          : {
+              stdout: JSON.stringify({
+                id: scope.subscriptionId,
+                tenantId: 'target-tenant',
+              }),
+              stderr: '',
+            };
+      });
+      mocks.fetch.mockResolvedValueOnce(json(200, resource()));
+      await expect(updateManagedNamespace(scope)).rejects.toThrow(
+        'account lookup temporarily unavailable'
+      );
+      expect(mocks.fetch).toHaveBeenCalledTimes(phase === 'preparation' ? 0 : 1);
+    }
+  );
+
+  test('cancels a pending subscription lookup before requesting a token', async () => {
+    const controller = new AbortController();
+    mocks.command.mockImplementation(() => new Promise(() => {}));
+    const result = updateManagedNamespace({ ...scope, signal: controller.signal }).catch(
+      error => error
+    );
+    expect(mocks.command).toHaveBeenCalledTimes(1);
+    controller.abort(new Error('account lookup canceled'));
+    expect(await result).toMatchObject({ message: 'account lookup canceled' });
+    expect(mocks.token).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
   test.each([200, 201])(
@@ -146,6 +300,19 @@ describe('managed namespace REST update', () => {
     });
   });
 
+  test('serializes small quota values without exponent notation', async () => {
+    successfulPut();
+    await updateManagedNamespace({
+      ...scope,
+      memoryRequest: 0.0000005,
+      cpuRequest: 0.00000025,
+    });
+    expect(body().properties.defaultResourceQuota).toMatchObject({
+      memoryRequest: '0.0000005Mi',
+      cpuRequest: '0.00000025m',
+    });
+  });
+
   test.each([403, 404, 409, 412, 500])('aborts on initial GET %i without PUT', async status => {
     mocks.fetch.mockImplementation(() =>
       Promise.resolve(json(status, { error: { code: 'ReadFailed', message: 'read denied' } }))
@@ -195,14 +362,192 @@ describe('managed namespace REST update', () => {
   });
 
   test('preserves legacy optional subscription via existing read-only account helper', async () => {
-    mocks.command.mockResolvedValue({
-      stdout: JSON.stringify({ id: 'legacy', tenantId: 'tenant' }),
+    const account = { id: 'legacy', tenantId: 'tenant' };
+    mocks.command.mockImplementation(async (_command, args) => ({
+      stdout: JSON.stringify(
+        args[0] === 'cloud'
+          ? {
+              name: 'AzureCloud',
+              endpoints: {
+                resourceManager: 'https://management.azure.com/',
+                activeDirectoryResourceId: 'https://management.azure.com',
+              },
+            }
+          : account
+      ),
       stderr: '',
-    });
+    }));
     mocks.fetch.mockResolvedValueOnce(json(200, resource()));
     await getManagedNamespaceDetails({ ...scope, subscriptionId: undefined });
     expect(request(0).url).toContain('/subscriptions/legacy/');
-    expect(mocks.command).toHaveBeenCalledTimes(1);
+    expect(mocks.command).toHaveBeenCalledTimes(3);
+    expect(mocks.subscriptionCredential).toHaveBeenCalledWith('legacy');
+    expect(mocks.token).toHaveBeenCalledWith(
+      ['https://management.azure.com/.default'],
+      expect.objectContaining({ tenantId: 'tenant' })
+    );
+  });
+
+  test('aborts if the selected identity changes before the write begins', async () => {
+    mocks.command
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          id: scope.subscriptionId,
+          tenantId: 'target-tenant',
+          user: { name: 'first@example.com' },
+        }),
+        stderr: '',
+      })
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          name: 'AzureCloud',
+          endpoints: {
+            resourceManager: 'https://management.azure.com/',
+            activeDirectoryResourceId: 'https://management.azure.com',
+          },
+        }),
+        stderr: '',
+      })
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          id: scope.subscriptionId,
+          tenantId: 'target-tenant',
+          user: { name: 'first@example.com' },
+        }),
+        stderr: '',
+      })
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          id: scope.subscriptionId,
+          tenantId: 'target-tenant',
+          user: { name: 'second@example.com' },
+        }),
+        stderr: '',
+      });
+    mocks.fetch.mockResolvedValueOnce(json(200, resource()));
+
+    await expect(updateManagedNamespace(scope)).rejects.toThrow(
+      'Azure account changed while the managed namespace operation was running'
+    );
+    expect(mocks.token).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('rechecks the identity before the REST write', async () => {
+    let accountReads = 0;
+    mocks.command.mockImplementation(async (_command, args) => {
+      if (args[0] === 'cloud') {
+        return {
+          stdout: JSON.stringify({
+            name: 'AzureCloud',
+            endpoints: {
+              resourceManager: 'https://management.azure.com/',
+              activeDirectoryResourceId: 'https://management.azure.com',
+            },
+          }),
+          stderr: '',
+        };
+      }
+      accountReads += 1;
+      return {
+        stdout: JSON.stringify({
+          id: scope.subscriptionId,
+          tenantId: 'target-tenant',
+          user: { name: `${accountReads >= 3 ? 'second' : 'first'}@example.com` },
+        }),
+        stderr: '',
+      };
+    });
+    mocks.token.mockResolvedValue({
+      token: 'target-token',
+      expiresOnTimestamp: Date.now() + 3600_000,
+    });
+    mocks.fetch.mockResolvedValueOnce(json(200, resource()));
+    const result = updateManagedNamespace(scope).catch(error => error);
+    expect(await result).toMatchObject({
+      message: expect.stringContaining('Azure account changed'),
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('bounds account and cloud context resolution for standalone details reads', async () => {
+    mocks.command.mockReturnValue(new Promise(() => {}));
+    const result = getManagedNamespaceDetails(scope).catch(error => error);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(result).resolves.toMatchObject({
+      message: 'Azure request timed out after 60000 ms',
+    });
+    expect(mocks.token).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  test('renews a token that cannot cover the update deadline', async () => {
+    mocks.token
+      .mockResolvedValueOnce({
+        token: 'short-token',
+        expiresOnTimestamp: Date.now() + 60_000,
+      })
+      .mockResolvedValueOnce({
+        token: 'long-token',
+        expiresOnTimestamp: Date.now() + 11 * 60_000,
+      });
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(200, resource()));
+    const result = updateManagedNamespace(scope);
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toEqual(resource());
+    expect(mocks.token).toHaveBeenCalledTimes(2);
+    expect(request(0).headers).toMatchObject({ Authorization: 'Bearer long-token' });
+  });
+
+  test('rejects an identity switch during token renewal', async () => {
+    mocks.token
+      .mockResolvedValueOnce({
+        token: 'short-token',
+        expiresOnTimestamp: Date.now() + 61_000,
+      })
+      .mockResolvedValueOnce({
+        token: 'replacement-token',
+        expiresOnTimestamp: Date.now() + 11 * 60_000,
+      });
+    let accountReads = 0;
+    mocks.command.mockImplementation(async (_command, args) => {
+      if (args[0] === 'cloud') {
+        return {
+          stdout: JSON.stringify({
+            name: 'AzureCloud',
+            endpoints: {
+              resourceManager: 'https://management.azure.com/',
+              activeDirectoryResourceId: 'https://management.azure.com',
+            },
+          }),
+          stderr: '',
+        };
+      }
+      accountReads += 1;
+      return {
+        stdout: JSON.stringify({
+          id: scope.subscriptionId,
+          tenantId: 'target-tenant',
+          user: { name: `${accountReads >= 6 ? 'second' : 'first'}@example.com` },
+        }),
+        stderr: '',
+      };
+    });
+    mocks.fetch.mockResolvedValueOnce(json(200, resource())).mockResolvedValueOnce(
+      json(202, undefined, {
+        'azure-asyncoperation': '/operations/op',
+        'retry-after': '70',
+      })
+    );
+    const result = updateManagedNamespace(scope).catch(error => error);
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({
+      message: 'Azure account changed while renewing the managed namespace token',
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
   test.each([200, 201, 202])(
@@ -222,6 +567,20 @@ describe('managed namespace REST update', () => {
   test('accepts empty noWait response', async () => {
     mocks.fetch.mockResolvedValueOnce(json(200, resource())).mockResolvedValueOnce(json(202));
     await expect(updateManagedNamespace({ ...scope, noWait: true })).resolves.toEqual({});
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test.each(['Failed', 'Canceled'])('rejects noWait PUT state %s', async provisioningState => {
+    const failed = resource();
+    mocks.fetch.mockResolvedValueOnce(json(200, resource())).mockResolvedValueOnce(
+      json(202, {
+        ...failed,
+        properties: { ...failed.properties, provisioningState },
+      })
+    );
+    await expect(updateManagedNamespace({ ...scope, noWait: true })).rejects.toThrow(
+      `Managed namespace operation ${provisioningState}`
+    );
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -298,7 +657,7 @@ describe('managed namespace REST update', () => {
 
   test('does not silently select a subscription if explicit scope is blank', async () => {
     await expect(updateManagedNamespace({ ...scope, subscriptionId: '' })).rejects.toThrow(
-      /requires subscription/
+      'Subscription ID must be a GUID'
     );
     expect(mocks.command).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
@@ -376,7 +735,7 @@ describe('managed namespace REST update', () => {
       .mockResolvedValueOnce(json(200, resource()))
       .mockResolvedValueOnce(json(202, undefined, { 'azure-asyncoperation': url }));
     await expect(updateManagedNamespace(scope)).rejects.toThrow(/untrusted|Invalid operation URL/);
-    expect(mocks.token).toHaveBeenCalledTimes(2);
+    expect(mocks.token).toHaveBeenCalledTimes(1);
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -390,7 +749,7 @@ describe('managed namespace REST update', () => {
     const result = updateManagedNamespace(scope).catch(error => error);
     await vi.runAllTimersAsync();
     expect(await result).toMatchObject({ message: expect.stringMatching(/untrusted/) });
-    expect(mocks.token).toHaveBeenCalledTimes(3);
+    expect(mocks.token).toHaveBeenCalledTimes(1);
   });
 
   test('cancels while waiting without further requests', async () => {
@@ -409,6 +768,113 @@ describe('managed namespace REST update', () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
+  test('honors a 90-second transport retry during polling within the update deadline', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(202, undefined, { 'azure-asyncoperation': '/operations/op' }))
+      .mockResolvedValueOnce(json(429, { error: { code: 'Throttled' } }, { 'retry-after': '90' }))
+      .mockResolvedValueOnce(json(200, { status: 'Succeeded' }))
+      .mockResolvedValueOnce(json(200, resource()));
+    const result = updateManagedNamespace(scope).catch(error => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual(resource());
+    expect(mocks.fetch).toHaveBeenCalledTimes(5);
+    expect(request(2).url).toBe(request(3).url);
+    expect(request(4).url).toBe(request(0).url);
+  });
+
+  test('rejects a transport retry when the selected account changes during Retry-After', async () => {
+    let accountReads = 0;
+    mocks.command.mockImplementation(async (_command, args) => {
+      if (args[0] === 'cloud') {
+        return {
+          stdout: JSON.stringify({
+            name: 'AzureCloud',
+            endpoints: {
+              resourceManager: 'https://management.azure.com/',
+              activeDirectoryResourceId: 'https://management.azure.com',
+            },
+          }),
+          stderr: '',
+        };
+      }
+      accountReads += 1;
+      return {
+        stdout: JSON.stringify({
+          id: scope.subscriptionId,
+          tenantId: accountReads >= 4 ? 'other-tenant' : 'target-tenant',
+        }),
+        stderr: '',
+      };
+    });
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(202, undefined, { 'azure-asyncoperation': '/operations/op' }))
+      .mockResolvedValueOnce(json(429, { error: { code: 'Throttled' } }, { 'retry-after': '90' }));
+
+    const result = updateManagedNamespace(scope).catch(error => error);
+    await vi.advanceTimersByTimeAsync(91_000);
+
+    expect(await result).toMatchObject({
+      message: 'Azure account changed while the managed namespace operation was running',
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  test('revalidates account identity after the bounded verification freshness interval', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(
+        json(202, undefined, { location: '/operations/op', 'retry-after': '31' })
+      )
+      .mockResolvedValueOnce(json(200, undefined))
+      .mockResolvedValueOnce(json(200, resource()));
+    const result = updateManagedNamespace(scope);
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toEqual(resource());
+    expect(mocks.command).toHaveBeenCalledTimes(5);
+  });
+
+  test('bounds a transport retry by the outer deadline rather than a fresh per-poll budget', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(
+        json(202, undefined, {
+          'azure-asyncoperation': '/operations/op',
+          'retry-after': '590',
+        })
+      )
+      .mockResolvedValueOnce(json(429, undefined, { 'retry-after': '90' }));
+    const result = updateManagedNamespace(scope).catch(error => error);
+    await vi.advanceTimersByTimeAsync(590_000);
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await result).toMatchObject({
+      message: 'Managed namespace update timed out after 10 minutes',
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test('cancels a transport retry delay without another request', async () => {
+    const controller = new AbortController();
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(202, undefined, { 'azure-asyncoperation': '/operations/op' }))
+      .mockResolvedValueOnce(json(429, undefined, { 'retry-after': '90' }));
+    const result = updateManagedNamespace({ ...scope, signal: controller.signal }).catch(
+      error => error
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    controller.abort(new Error('retry canceled'));
+    expect(await result).toMatchObject({ message: 'retry canceled' });
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
   test('bounds the entire update including very long Retry-After', async () => {
     mocks.fetch
       .mockResolvedValueOnce(json(200, resource()))
@@ -458,4 +924,26 @@ describe('managed namespace REST update', () => {
       expect((request(1).headers as Record<string, string>)['If-Match']).toBe(etag);
     }
   );
+
+  test.each([
+    [{ namespaceName: '..' }, 'Namespace name must not be a dot segment'],
+    [{ namespaceName: '.' }, 'Namespace name must not be a dot segment'],
+    [{ clusterName: '..' }, 'Cluster name must not be a dot segment'],
+    [{ resourceGroup: '..' }, 'Resource group must not be a dot segment'],
+    [{ subscriptionId: '..' }, 'Subscription ID must be a GUID'],
+  ])('rejects invalid scope %o before any CLI or HTTP call', async (override, message) => {
+    await expect(updateManagedNamespace({ ...scope, ...override })).rejects.toThrow(message);
+    expect(mocks.command).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [{ resourceGroup: '' }, 'Resource group is required'],
+    [{ clusterName: '' }, 'Cluster name is required'],
+    [{ namespaceName: '' }, 'Namespace name is required'],
+  ])('reports the missing scope field %o', async (override, message) => {
+    await expect(updateManagedNamespace({ ...scope, ...override })).rejects.toThrow(message);
+    expect(mocks.command).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
 });
