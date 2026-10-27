@@ -1,35 +1,49 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 
-import { getLoginStatus } from './az-auth';
+import type { ClusterType } from './aks';
 import type { AzRequestOptions, AzResponse } from './az-http';
-import { ARM_ENDPOINT, azRequestRaw, AzureRequestError } from './az-http';
-import { withAbort } from './az-token';
+import {
+  ARM_ENDPOINT,
+  azRequestRaw,
+  AzureRequestError,
+  createAzureRequestSignal,
+  waitForAzureRetry,
+} from './az-http';
+import { resolveBoundNamespaceAuth } from './az-managed-namespace-auth';
+import {
+  buildManagedNamespaceUpdateBody,
+  isRecord,
+  validateManagedNamespaceResource,
+  validateUpdateOptions,
+} from './az-managed-namespace-payload';
+import {
+  managedNamespaceRequest,
+  validateManagedNamespaceTarget,
+} from './az-managed-namespace-request';
 
-const API_VERSION = '2026-01-01';
 const UPDATE_TIMEOUT_MS = 10 * 60 * 1000;
-const WRITABLE_PROPERTIES = [
-  'labels',
-  'annotations',
-  'defaultResourceQuota',
-  'defaultNetworkPolicy',
-  'adoptionPolicy',
-  'deletePolicy',
-] as const;
 type Policy = 'AllowAll' | 'AllowSameNamespace' | 'DenyAll';
+type PollTarget = { url: string; kind: 'operation' | 'location' | 'resource' };
 
-/** Scope of a single AKS managed namespace. */
-export interface ManagedNamespaceScope {
+/** Scope of a single AKS managed namespace and optional REST/authentication overrides. */
+export interface ManagedNamespaceScope
+  extends Pick<
+    AzRequestOptions,
+    'credential' | 'endpoint' | 'scope' | 'tenantId' | 'signal' | 'timeoutMs'
+  > {
   /** Name of the AKS cluster. */
   clusterName: string;
   /** Resource group containing the cluster. */
   resourceGroup: string;
   /** Managed namespace name. */
   namespaceName: string;
-  /** Subscription ID; when omitted, reads the current CLI account's subscription. */
+  /** Subscription ID; required with an injected credential, otherwise defaults to the active CLI account. */
   subscriptionId?: string;
-  /** Cancels account lookup, requests, and polling. */
-  signal?: AbortSignal;
+  /** Optional discriminator; any supplied value other than aks is rejected before HTTP. */
+  clusterType?: ClusterType;
+  /** Optional cloud name for CLI cloud discovery; defaults to the active CLI account's cloud. */
+  cloudName?: string;
 }
 
 /** Writable changes merged over the current managed namespace. */
@@ -72,77 +86,97 @@ export interface ManagedNamespaceResource {
   [key: string]: unknown;
 }
 
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function stringMap(value: unknown): boolean {
-  return object(value) && Object.values(value).every(item => typeof item === 'string');
-}
-
-function malformed(field: string): never {
-  throw new AzureRequestError(`Malformed managed namespace response: ${field}`);
-}
-
-function validateResource(value: unknown): ManagedNamespaceResource {
-  if (!object(value)) malformed('expected full ARM resource');
-  for (const key of ['id', 'name', 'type', 'location']) {
-    if (typeof value[key] !== 'string' || !value[key].trim()) malformed(key);
+function resolveNamespaceUrl(path: string, endpoint = ARM_ENDPOINT): URL {
+  let url: URL;
+  try {
+    url = new URL(path, endpoint);
+  } catch {
+    throw new AzureRequestError(`Invalid Azure endpoint URL: ${endpoint}`);
   }
-  if (!object(value.properties)) malformed('properties');
-  if (value.tags !== undefined && !stringMap(value.tags)) malformed('tags');
-  if (value.eTag !== undefined && typeof value.eTag !== 'string') malformed('eTag');
-  for (const key of WRITABLE_PROPERTIES) {
-    const field = value.properties[key];
-    if (field === undefined) continue;
-    if (['adoptionPolicy', 'deletePolicy'].includes(key)) {
-      if (typeof field !== 'string') malformed(`properties.${key}`);
-    } else if (['labels', 'annotations'].includes(key)) {
-      if (!stringMap(field)) malformed(`properties.${key}`);
-    } else {
-      if (!object(field)) malformed(`properties.${key}`);
-      const known =
-        key === 'defaultResourceQuota'
-          ? ['cpuRequest', 'cpuLimit', 'memoryRequest', 'memoryLimit']
-          : ['ingress', 'egress'];
-      for (const name of known) {
-        if (field[name] !== undefined && typeof field[name] !== 'string') {
-          malformed(`properties.${key}.${name}`);
-        }
-      }
-    }
+  if (url.protocol !== 'https:' || url.username || url.password) {
+    throw new AzureRequestError(`Azure requests must use HTTPS without credentials: ${url.origin}`);
   }
-  return value as ManagedNamespaceResource;
+  return url;
 }
 
-async function resourceUrl(options: ManagedNamespaceScope): Promise<string> {
-  let subscription = options.subscriptionId;
-  if (subscription === undefined) {
-    const account = await withAbort(() => getLoginStatus(), options.signal);
-    if (!account.isLoggedIn || !account.subscriptionId) {
-      throw new AzureRequestError(
-        account.error ?? 'No current Azure subscription; supply subscriptionId'
-      );
-    }
-    subscription = account.subscriptionId;
+async function resourceContext(options: ManagedNamespaceScope) {
+  if (options.endpoint !== undefined) {
+    resolveNamespaceUrl('/', options.endpoint);
   }
-  const segments = [
-    subscription,
-    options.resourceGroup,
-    options.clusterName,
-    options.namespaceName,
-  ];
-  if (segments.some(value => typeof value !== 'string' || !value.trim())) {
-    throw new AzureRequestError(
-      'Managed namespace requires subscription, resource group, cluster and namespace'
-    );
+  if (options.credential) {
+    const targetRequest = await managedNamespaceRequest({
+      ...options,
+      subscriptionId: options.subscriptionId ?? '',
+    });
+    const resourceUrl = resolveNamespaceUrl(targetRequest.url, targetRequest.endpoint);
+    return {
+      url: resourceUrl.href,
+      origin: resourceUrl.origin,
+      apiVersion: targetRequest.apiVersion,
+      endpoint: targetRequest.endpoint,
+      tenantId: targetRequest.tenantId,
+      scope: targetRequest.scope,
+      credential: targetRequest.credential,
+      subscriptionId: options.subscriptionId,
+      verifyAccount: async () => {},
+    };
   }
-  const [sub, group, cluster, namespace] = segments.map(value => encodeURIComponent(value!));
-  return `${ARM_ENDPOINT}/subscriptions/${sub}/resourceGroups/${group}/providers/Microsoft.ContainerService/managedClusters/${cluster}/managedNamespaces/${namespace}`;
+  validateManagedNamespaceTarget(options, false);
+  const auth = await resolveBoundNamespaceAuth({
+    subscriptionId: options.subscriptionId,
+    cloudName: options.cloudName,
+    endpoint: options.endpoint,
+    scope: options.scope,
+    tenantId: options.tenantId,
+    signal: options.signal,
+    validateResolvedSubscription: subscriptionId =>
+      validateManagedNamespaceTarget({ ...options, subscriptionId }, true),
+  });
+  const targetRequest = await managedNamespaceRequest({
+    subscriptionId: auth.subscriptionId,
+    resourceGroup: options.resourceGroup,
+    clusterName: options.clusterName,
+    namespaceName: options.namespaceName,
+    clusterType: options.clusterType,
+    endpoint: auth.endpoint,
+    scope: auth.scope,
+    tenantId: auth.tenantId,
+    credential: auth.credential,
+    signal: options.signal,
+  });
+  const resourceUrl = resolveNamespaceUrl(targetRequest.url, auth.endpoint);
+  return {
+    url: resourceUrl.href,
+    origin: resourceUrl.origin,
+    apiVersion: targetRequest.apiVersion,
+    endpoint: targetRequest.endpoint,
+    tenantId: targetRequest.tenantId,
+    scope: targetRequest.scope,
+    credential: targetRequest.credential,
+    subscriptionId: auth.verificationSubscriptionId,
+    verifyAccount: auth.verifyAccount,
+  };
 }
 
-function request(url: string, signal?: AbortSignal, extra: Partial<AzRequestOptions> = {}) {
-  return azRequestRaw<unknown>({ url, apiVersion: API_VERSION, signal, ...extra });
+async function request(
+  url: string,
+  context: Awaited<ReturnType<typeof resourceContext>> &
+    Partial<Pick<AzRequestOptions, 'timeoutMs'>>,
+  signal?: AbortSignal,
+  extra: Partial<AzRequestOptions> = {},
+  forceAccountVerification = false
+) {
+  await context.verifyAccount(forceAccountVerification, signal);
+  return azRequestRaw<unknown>({
+    url,
+    apiVersion: context.apiVersion,
+    endpoint: context.endpoint,
+    tenantId: context.tenantId,
+    scope: context.scope,
+    credential: context.credential,
+    signal,
+    ...extra,
+  });
 }
 
 /**
@@ -153,51 +187,25 @@ function request(url: string, signal?: AbortSignal, extra: Partial<AzRequestOpti
 export async function getManagedNamespaceResource(
   options: ManagedNamespaceScope
 ): Promise<ManagedNamespaceResource> {
-  return validateResource((await request(await resourceUrl(options), options.signal)).data);
-}
-
-function updateBody(current: ManagedNamespaceResource, options: ManagedNamespaceUpdateOptions) {
-  const properties: Record<string, unknown> = {};
-  for (const key of WRITABLE_PROPERTIES) {
-    if (current.properties[key] !== undefined) properties[key] = current.properties[key];
+  const linked = createAzureRequestSignal(options.signal, options.timeoutMs);
+  try {
+    const context = {
+      ...(await resourceContext({ ...options, signal: linked.signal })),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    };
+    return validateManagedNamespaceResource(
+      (await request(context.url, context, linked.signal)).data
+    );
+  } finally {
+    linked.dispose();
   }
-  if (options.labels !== undefined) {
-    if (!stringMap(options.labels))
-      throw new AzureRequestError('Namespace labels must be a string map');
-    properties.labels = { ...(properties.labels as Record<string, string>), ...options.labels };
-  }
-  const quota = { ...(properties.defaultResourceQuota as Record<string, unknown>) };
-  for (const key of ['cpuRequest', 'cpuLimit', 'memoryRequest', 'memoryLimit'] as const) {
-    const value = options[key];
-    if (value === undefined) continue;
-    if (!Number.isFinite(value) || value < 0)
-      throw new AzureRequestError(`Invalid namespace quota: ${key}`);
-    quota[key] = `${value}${key.startsWith('cpu') ? 'm' : 'Mi'}`;
-    properties.defaultResourceQuota = quota;
-  }
-  for (const [option, key] of [
-    ['ingressPolicy', 'ingress'],
-    ['egressPolicy', 'egress'],
-  ] as const) {
-    if (options[option] !== undefined) {
-      properties.defaultNetworkPolicy = {
-        ...(properties.defaultNetworkPolicy as Record<string, unknown>),
-        [key]: options[option],
-      };
-    }
-  }
-  return {
-    location: current.location,
-    ...(current.tags === undefined ? {} : { tags: current.tags }),
-    properties,
-  };
 }
 
 function state(value: unknown, operation: boolean, response: AzResponse<unknown>): string {
-  const raw = object(value)
+  const raw = isRecord(value)
     ? operation
       ? value.status
-      : object(value.properties)
+      : isRecord(value.properties)
       ? value.properties.provisioningState
       : undefined
     : undefined;
@@ -210,7 +218,7 @@ function state(value: unknown, operation: boolean, response: AzResponse<unknown>
 }
 
 function operationError(message: string, response: AzResponse<unknown>): AzureRequestError {
-  const error = object(response.data) && object(response.data.error) ? response.data.error : {};
+  const error = isRecord(response.data) && isRecord(response.data.error) ? response.data.error : {};
   const requestId =
     response.headers.get('x-ms-request-id') ?? response.headers.get('request-id') ?? undefined;
   const correlationId = response.headers.get('x-ms-correlation-request-id') ?? undefined;
@@ -232,8 +240,9 @@ function operationError(message: string, response: AzResponse<unknown>): AzureRe
 
 function continuation(
   response: AzResponse<unknown>,
-  base: string
-): { url: string; operation: boolean } | undefined {
+  base: string,
+  origin: string
+): PollTarget | undefined {
   const asyncUrl = response.headers.get('azure-asyncoperation');
   const location = asyncUrl ?? response.headers.get('location');
   if (!location) return undefined;
@@ -243,10 +252,10 @@ function continuation(
   } catch {
     throw operationError('Invalid operation URL', response);
   }
-  if (next.origin !== ARM_ENDPOINT || next.username || next.password) {
+  if (next.origin !== origin || next.username || next.password) {
     throw operationError('Refusing untrusted managed namespace operation URL', response);
   }
-  return { url: next.href, operation: Boolean(asyncUrl) };
+  return { url: next.href, kind: asyncUrl ? 'operation' : 'location' };
 }
 
 function delay(response: AzResponse<unknown>, signal: AbortSignal): Promise<void> {
@@ -301,41 +310,70 @@ export async function updateManagedNamespaceResource(
   );
   const signal = controller.signal;
   try {
-    const url = await resourceUrl({ ...options, signal });
-    const initial = await request(url, signal);
-    const current = validateResource(initial.data);
+    validateUpdateOptions(options);
+    const context = await resourceContext({ ...options, signal });
+    const { url, origin } = context;
+    const initial = await request(url, context, signal);
+    const current = validateManagedNamespaceResource(initial.data);
     const etag = initial.headers.get('etag') ?? current.eTag;
-    let response = await request(url, signal, {
-      method: 'PUT',
-      body: updateBody(current, options),
-      ...(etag ? { ifMatch: etag } : {}),
-    });
-    if (options.noWait) return response.data ?? {};
+    let response = await request(
+      url,
+      context,
+      signal,
+      {
+        method: 'PUT',
+        body: buildManagedNamespaceUpdateBody(current, options),
+        ...(etag ? { ifMatch: etag } : {}),
+      },
+      true
+    );
     if (![200, 201, 202].includes(response.status)) {
       throw operationError('Unexpected managed namespace PUT response', response);
     }
-    let next = continuation(response, url);
     const putState =
-      object(response.data) && object(response.data.properties)
+      isRecord(response.data) && isRecord(response.data.properties)
         ? response.data.properties.provisioningState
         : undefined;
+    if (putState !== undefined) state(response.data, false, response);
+    if (options.noWait) return response.data ?? {};
+    let next = continuation(response, url, origin);
     let pending = response.status === 202 || Boolean(next);
     if (putState !== undefined)
       pending = state(response.data, false, response) !== 'succeeded' || pending;
-    next ??= { url, operation: false };
+    next ??= { url, kind: 'resource' };
     while (pending) {
       await delay(response, signal);
-      response = await request(next.url, signal);
+      response = await request(next.url, context, signal);
+      if (
+        next.kind === 'location' &&
+        response.data === undefined &&
+        [200, 204].includes(response.status)
+      ) {
+        break;
+      }
       // Location polling may return an operation status or a resource body.
-      const operation = next.operation || (object(response.data) && 'status' in response.data);
-      pending =
-        !operation && response.status === 202 && response.data === undefined
-          ? true
-          : state(response.data, operation, response) !== 'succeeded';
-      if (pending) next = continuation(response, next.url) ?? next;
+      const operation =
+        next.kind === 'operation' || (isRecord(response.data) && 'status' in response.data);
+      if (response.status === 202 && (next.kind === 'location' || !operation)) {
+        if (isRecord(response.data)) {
+          if (typeof response.data.status === 'string') {
+            state(response.data, true, response);
+          }
+          if (
+            isRecord(response.data.properties) &&
+            typeof response.data.properties.provisioningState === 'string'
+          ) {
+            state(response.data, false, response);
+          }
+        }
+        pending = true;
+      } else {
+        pending = state(response.data, operation, response) !== 'succeeded';
+      }
+      if (pending) next = continuation(response, next.url, origin) ?? next;
     }
-    const final = await request(url, signal);
-    const result = validateResource(final.data);
+    const final = await request(url, context, signal);
+    const result = validateManagedNamespaceResource(final.data);
     if (state(result, false, final) !== 'succeeded') {
       throw operationError('Final managed namespace GET did not confirm success', final);
     }

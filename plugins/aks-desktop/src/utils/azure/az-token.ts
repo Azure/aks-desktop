@@ -47,6 +47,11 @@ export interface AzCliCredential extends TokenCredential {
    * @param scope - Optional OAuth scope to evict; clears all cached scopes when omitted.
    */
   clearCache(scope?: string): void;
+  /**
+   * Monotonic count of unscoped `clearCache()` invalidations on this credential,
+   * allowing callers to detect account switches across token acquisition and confirmation.
+   */
+  readonly invalidationGeneration?: number;
 }
 
 /**
@@ -133,6 +138,7 @@ export function withAbort<T>(
  */
 export function createAzCliCredential(subscriptionId?: string): AzCliCredential {
   const cache = new Map<string, Promise<AccessToken>>();
+  let invalidationCount = 0;
 
   /**
    * @param key - Tenant/scope cache key for this credential instance.
@@ -166,6 +172,9 @@ export function createAzCliCredential(subscriptionId?: string): AzCliCredential 
   };
 
   return {
+    get invalidationGeneration() {
+      return invalidationCount;
+    },
     async getToken(scopes: string | string[], options?: GetTokenOptions): Promise<AccessToken> {
       const scopeList = Array.isArray(scopes) ? scopes : [scopes];
       if (scopeList.length !== 1 || !SCOPE_PATTERN.test(scopeList[0])) {
@@ -184,6 +193,7 @@ export function createAzCliCredential(subscriptionId?: string): AzCliCredential 
     },
     clearCache(scope?: string) {
       if (scope === undefined) {
+        invalidationCount += 1;
         cache.clear();
         return;
       }
@@ -209,10 +219,11 @@ const subscriptionCredentials = new Map<string, AzCliCredential>();
  */
 export function getSubscriptionCredential(subscriptionId: string): AzCliCredential {
   if (!isValidGuid(subscriptionId)) throw new AzTokenError('Invalid subscription ID format');
-  let credential = subscriptionCredentials.get(subscriptionId);
+  const key = subscriptionId.toLowerCase();
+  let credential = subscriptionCredentials.get(key);
   if (!credential) {
-    credential = createAzCliCredential(subscriptionId);
-    subscriptionCredentials.set(subscriptionId, credential);
+    credential = createAzCliCredential(key);
+    subscriptionCredentials.set(key, credential);
   }
   return credential;
 }
@@ -227,6 +238,16 @@ export function clearAzureTokenCaches(): void {
 if (typeof window !== 'undefined') {
   window.addEventListener('azure-auth-update', clearAzureTokenCaches);
   window.addEventListener('azure-account-change', clearAzureTokenCaches);
+  window.addEventListener('azure-subscription-account-change', (event: Event) => {
+    const subscriptionId = (event as CustomEvent<{ subscriptionId?: string }>).detail
+      ?.subscriptionId;
+    if (subscriptionId) {
+      azCliCredential.clearCache();
+      subscriptionCredentials.get(subscriptionId.toLowerCase())?.clearCache();
+    } else {
+      clearAzureTokenCaches();
+    }
+  });
 }
 
 /**
