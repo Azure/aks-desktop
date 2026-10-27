@@ -75,6 +75,7 @@ beforeEach(() => {
     stdout: JSON.stringify(
       args[0] === 'cloud'
         ? {
+            name: 'AzureCloud',
             endpoints: {
               resourceManager: 'https://management.azure.com/',
               activeDirectoryResourceId: 'https://management.azure.com',
@@ -655,6 +656,91 @@ describe('managed namespace REST update', () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(5);
   });
 
+  test('continues a Location poll when HTTP 202 returns status Succeeded until HTTP 200', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(202, undefined, { location: '/operations/op' }))
+      .mockResolvedValueOnce(json(202, { status: 'Succeeded' }))
+      .mockResolvedValueOnce(json(200, { status: 'Succeeded' }))
+      .mockResolvedValueOnce(json(200, resource()));
+    const result = updateManagedNamespace(scope);
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toEqual(resource());
+    expect(mocks.fetch).toHaveBeenCalledTimes(5);
+  });
+
+  test.each([200, 204])(
+    'completes a bodyless Location HTTP %i with a final successful namespace GET',
+    async status => {
+      mocks.fetch
+        .mockResolvedValueOnce(json(200, resource()))
+        .mockResolvedValueOnce(json(202, undefined, { location: '/operations/op' }))
+        .mockResolvedValueOnce(json(status))
+        .mockResolvedValueOnce(json(200, resource()));
+      const result = updateManagedNamespace(scope).catch(error => error);
+      await vi.runAllTimersAsync();
+      expect(await result).toEqual(resource());
+      expect(mocks.fetch).toHaveBeenCalledTimes(4);
+      expect(request(2).url).toContain('/operations/op');
+      expect(request(3).url).toBe(request(0).url);
+      expect(request(3).method).toBe('GET');
+    }
+  );
+
+  test.each([200, 204])(
+    'does not treat bodyless Location HTTP %i as success when the final namespace failed',
+    async status => {
+      const failed = resource();
+      failed.properties.provisioningState = 'Failed';
+      mocks.fetch
+        .mockResolvedValueOnce(json(200, resource()))
+        .mockResolvedValueOnce(json(202, undefined, { location: '/operations/op' }))
+        .mockResolvedValueOnce(json(status))
+        .mockResolvedValueOnce(json(200, failed));
+      const result = updateManagedNamespace(scope).catch(error => error);
+      await vi.runAllTimersAsync();
+      expect(await result).toMatchObject({
+        message: expect.stringContaining('operation Failed'),
+      });
+      expect(mocks.fetch).toHaveBeenCalledTimes(4);
+      expect(request(3).url).toBe(request(0).url);
+    }
+  );
+
+  test('propagates a final GET failure after a bodyless Location completion', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(202, undefined, { location: '/operations/op' }))
+      .mockResolvedValueOnce(json(204))
+      .mockResolvedValueOnce(json(404, { error: { code: 'Gone', message: 'gone' } }));
+    const result = updateManagedNamespace(scope).catch(error => error);
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({ status: 404, code: 'Gone' });
+    expect(mocks.fetch).toHaveBeenCalledTimes(4);
+  });
+
+  test.each([
+    ['azure-asyncoperation', 200],
+    ['azure-asyncoperation', 204],
+    ['resource', 200],
+    ['resource', 204],
+  ] as const)('rejects a bodyless %s HTTP %i poll as malformed', async (kind, status) => {
+    const updating = resource();
+    updating.properties.provisioningState = 'Updating';
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(
+        json(201, updating, kind === 'resource' ? {} : { [kind]: '/operations/op' })
+      )
+      .mockResolvedValueOnce(json(status));
+    const result = updateManagedNamespace(scope).catch(error => error);
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({
+      message: expect.stringContaining('Malformed operation status'),
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+  });
+
   test('does not silently select a subscription if explicit scope is blank', async () => {
     await expect(updateManagedNamespace({ ...scope, subscriptionId: '' })).rejects.toThrow(
       'Subscription ID must be a GUID'
@@ -695,8 +781,8 @@ describe('managed namespace REST update', () => {
     expect(request(2).url).toBe(request(0).url);
   });
 
-  test.each(['Failed', 'Canceled', 'Cancelled', 'Unknown', '', undefined, 7])(
-    'rejects terminal, unknown or malformed operation status %s with Azure IDs',
+  test.each(['Failed', 'Canceled', 'Cancelled', '', undefined, 7])(
+    'rejects terminal or malformed operation status %s with Azure IDs',
     async status => {
       mocks.fetch
         .mockResolvedValueOnce(json(200, resource()))
@@ -722,6 +808,38 @@ describe('managed namespace REST update', () => {
       expect(mocks.fetch).toHaveBeenCalledTimes(3);
     }
   );
+
+  test('keeps provider-specific status, HTTP 202 Location JSON bodies, and nonterminal final GETs pending until Succeeded', async () => {
+    const updating = resource();
+    updating.properties.provisioningState = 'Updating';
+    const succeeded202 = resource();
+    succeeded202.properties.provisioningState = 'Succeeded';
+
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(202, undefined, { 'azure-asyncoperation': '/operations/op' }))
+      .mockResolvedValueOnce(json(200, { status: 'Unknown' }))
+      .mockResolvedValueOnce(json(200, { status: 'Succeeded' }))
+      .mockResolvedValueOnce(json(200, updating))
+      .mockResolvedValueOnce(json(200, resource()));
+    const opResult = updateManagedNamespace(scope);
+    await vi.runAllTimersAsync();
+    await expect(opResult).resolves.toEqual(resource());
+    expect(mocks.fetch).toHaveBeenCalledTimes(6);
+
+    mocks.fetch.mockReset();
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(202, undefined, { location: '/operations/loc' }))
+      .mockResolvedValueOnce(json(202, {}))
+      .mockResolvedValueOnce(json(202, succeeded202))
+      .mockResolvedValueOnce(json(200, { properties: { provisioningState: 'Succeeded' } }))
+      .mockResolvedValueOnce(json(200, resource()));
+    const locResult = updateManagedNamespace(scope);
+    await vi.runAllTimersAsync();
+    await expect(locResult).resolves.toEqual(resource());
+    expect(mocks.fetch).toHaveBeenCalledTimes(6);
+  });
 
   test.each([
     'https://untrusted.example/operations/op',
@@ -875,6 +993,7 @@ describe('managed namespace REST update', () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(3);
     expect(vi.getTimerCount()).toBe(0);
   });
+
   test('bounds the entire update including very long Retry-After', async () => {
     mocks.fetch
       .mockResolvedValueOnce(json(200, resource()))
@@ -887,8 +1006,8 @@ describe('managed namespace REST update', () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
-  test.each(['Failed', 'Canceled', 'Updating', 'Unknown', undefined])(
-    'requires final single-resource GET to confirm success, not %s',
+  test.each(['Failed', 'Canceled', undefined])(
+    'rejects terminal or malformed final single-resource GET state %s',
     async finalState => {
       const final = resource();
       final.properties.provisioningState = finalState as string;
@@ -898,6 +1017,23 @@ describe('managed namespace REST update', () => {
         .mockResolvedValueOnce(json(200, final));
       await expect(updateManagedNamespace(scope)).rejects.toThrow(/operation|Final|Malformed/);
       expect(mocks.fetch).toHaveBeenCalledTimes(3);
+    }
+  );
+
+  test.each(['Updating', 'Unknown'])(
+    'continues polling final single-resource GET when state is %s until Succeeded',
+    async pendingState => {
+      const pending = resource();
+      pending.properties.provisioningState = pendingState;
+      mocks.fetch
+        .mockResolvedValueOnce(json(200, resource()))
+        .mockResolvedValueOnce(json(200, resource()))
+        .mockResolvedValueOnce(json(200, pending))
+        .mockResolvedValueOnce(json(200, resource()));
+      const result = updateManagedNamespace(scope);
+      await vi.runAllTimersAsync();
+      await expect(result).resolves.toEqual(resource());
+      expect(mocks.fetch).toHaveBeenCalledTimes(4);
     }
   );
 

@@ -59,6 +59,7 @@ export async function createLiveManagedNamespace(
         memoryLimit: '1Gi',
       },
       labels: { 'aks-desktop-test-run': run.runId },
+      annotations: { 'aks-desktop.io/test-run': run.runId },
       defaultNetworkPolicy: { ingress: 'AllowAll', egress: 'AllowAll' },
     },
   };
