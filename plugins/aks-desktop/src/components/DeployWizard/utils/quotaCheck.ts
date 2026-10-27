@@ -121,6 +121,12 @@ function formatResourceValue(key: string, value: number): string {
   return isCpuKey(key) ? formatCpu(value) : formatMemory(value);
 }
 
+function exceedsQuota(requested: number, remaining: number, hard: number): boolean {
+  const projected = hard - remaining + requested;
+  const tolerance = Number.EPSILON * 16 * Math.max(1, Math.abs(projected), Math.abs(hard));
+  return projected - hard > tolerance;
+}
+
 /**
  * Fetches ResourceQuota objects for the given namespace and checks whether
  * the resource requests in the provided Kubernetes documents would exceed
@@ -165,7 +171,7 @@ export async function checkResourceQuota(
     const quota = getQuotaRemaining(quotas, key);
     if (!quota) continue;
 
-    if (requested > quota.remaining) {
+    if (exceedsQuota(requested, quota.remaining, quota.hard)) {
       warnings.push({
         resource: key,
         requested: formatResourceValue(key, requested),
