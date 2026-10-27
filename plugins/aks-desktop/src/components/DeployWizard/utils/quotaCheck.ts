@@ -3,10 +3,17 @@
 
 import { clusterRequest } from '@kinvolk/headlamp-plugin/lib/ApiProxy';
 import {
+  addExactQuantities,
+  compareExactQuantities,
+  type ExactQuantity,
+  exactQuantityToNumber,
   formatCpu,
   formatMemory,
-  parseCpuToMillicores,
-  parseMemoryToBytes,
+  multiplyExactQuantity,
+  parseExactCpuMillicores,
+  parseExactMemoryBytes,
+  subtractExactQuantities,
+  ZERO_QUANTITY,
 } from '../../../utils/shared/resourceUnits';
 
 export interface QuotaWarning {
@@ -24,10 +31,10 @@ export interface QuotaWarning {
 const POD_TEMPLATE_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'ReplicaSet']);
 
 interface ResourceTotals {
-  'requests.cpu': number;
-  'requests.memory': number;
-  'limits.cpu': number;
-  'limits.memory': number;
+  'requests.cpu': ExactQuantity;
+  'requests.memory': ExactQuantity;
+  'limits.cpu': ExactQuantity;
+  'limits.memory': ExactQuantity;
 }
 
 const CPU_KEYS: ReadonlySet<string> = new Set<keyof ResourceTotals>(['requests.cpu', 'limits.cpu']);
@@ -39,14 +46,14 @@ function isCpuKey(key: string): boolean {
 /**
  * Extracts total resource requirements from a set of Kubernetes documents.
  * Only considers kinds with pod templates (Deployment, StatefulSet, DaemonSet, Job, ReplicaSet).
- * Returns totals in millicores (CPU) and bytes (memory).
+ * Returns exact totals in millicores (CPU) and bytes (memory).
  */
 function extractResourceTotals(docs: any[]): ResourceTotals {
   const totals: ResourceTotals = {
-    'requests.cpu': 0,
-    'requests.memory': 0,
-    'limits.cpu': 0,
-    'limits.memory': 0,
+    'requests.cpu': ZERO_QUANTITY,
+    'requests.memory': ZERO_QUANTITY,
+    'limits.cpu': ZERO_QUANTITY,
+    'limits.memory': ZERO_QUANTITY,
   };
 
   for (const doc of docs) {
@@ -74,16 +81,28 @@ function extractResourceTotals(docs: any[]): ResourceTotals {
       if (!resources) continue;
 
       if (resources.requests?.cpu) {
-        totals['requests.cpu'] += parseCpuToMillicores(resources.requests.cpu) * replicas;
+        totals['requests.cpu'] = addExactQuantities(
+          totals['requests.cpu'],
+          multiplyExactQuantity(parseExactCpuMillicores(resources.requests.cpu), replicas)
+        );
       }
       if (resources.requests?.memory) {
-        totals['requests.memory'] += parseMemoryToBytes(resources.requests.memory) * replicas;
+        totals['requests.memory'] = addExactQuantities(
+          totals['requests.memory'],
+          multiplyExactQuantity(parseExactMemoryBytes(resources.requests.memory), replicas)
+        );
       }
       if (resources.limits?.cpu) {
-        totals['limits.cpu'] += parseCpuToMillicores(resources.limits.cpu) * replicas;
+        totals['limits.cpu'] = addExactQuantities(
+          totals['limits.cpu'],
+          multiplyExactQuantity(parseExactCpuMillicores(resources.limits.cpu), replicas)
+        );
       }
       if (resources.limits?.memory) {
-        totals['limits.memory'] += parseMemoryToBytes(resources.limits.memory) * replicas;
+        totals['limits.memory'] = addExactQuantities(
+          totals['limits.memory'],
+          multiplyExactQuantity(parseExactMemoryBytes(resources.limits.memory), replicas)
+        );
       }
     }
   }
@@ -92,24 +111,30 @@ function extractResourceTotals(docs: any[]): ResourceTotals {
 }
 
 /** Returns the remaining quota for a given key, considering all quotas in the namespace. */
-function getQuotaRemaining(quotas: any[], key: string): { remaining: number; hard: number } | null {
-  let mostRestrictive: { remaining: number; hard: number } | null = null;
+function getQuotaRemaining(
+  quotas: any[],
+  key: string
+): { remaining: ExactQuantity; hard: ExactQuantity } | null {
+  let mostRestrictive: { remaining: ExactQuantity; hard: ExactQuantity } | null = null;
 
   for (const quota of quotas) {
     const hard = quota.status?.hard?.[key] ?? quota.spec?.hard?.[key];
     const used = quota.status?.used?.[key];
     if (hard === undefined) continue;
 
-    const hardVal = isCpuKey(key) ? parseCpuToMillicores(hard) : parseMemoryToBytes(hard);
+    const hardVal = isCpuKey(key) ? parseExactCpuMillicores(hard) : parseExactMemoryBytes(hard);
     const usedVal =
       used !== undefined
         ? isCpuKey(key)
-          ? parseCpuToMillicores(used)
-          : parseMemoryToBytes(used)
-        : 0;
-    const remaining = hardVal - usedVal;
+          ? parseExactCpuMillicores(used)
+          : parseExactMemoryBytes(used)
+        : ZERO_QUANTITY;
+    const remaining = subtractExactQuantities(hardVal, usedVal);
 
-    if (mostRestrictive === null || remaining < mostRestrictive.remaining) {
+    if (
+      mostRestrictive === null ||
+      compareExactQuantities(remaining, mostRestrictive.remaining) < 0
+    ) {
       mostRestrictive = { remaining, hard: hardVal };
     }
   }
@@ -117,8 +142,9 @@ function getQuotaRemaining(quotas: any[], key: string): { remaining: number; har
   return mostRestrictive;
 }
 
-function formatResourceValue(key: string, value: number): string {
-  return isCpuKey(key) ? formatCpu(value) : formatMemory(value);
+function formatResourceValue(key: string, value: ExactQuantity): string {
+  const numeric = exactQuantityToNumber(value);
+  return isCpuKey(key) ? formatCpu(numeric) : formatMemory(numeric);
 }
 
 /**
@@ -160,16 +186,19 @@ export async function checkResourceQuota(
 
   for (const key of keysToCheck) {
     const requested = totals[key];
-    if (requested === 0) continue;
+    if (requested.sign === 0) continue;
 
     const quota = getQuotaRemaining(quotas, key);
     if (!quota) continue;
 
-    if (requested > quota.remaining) {
+    if (compareExactQuantities(requested, quota.remaining) > 0) {
       warnings.push({
         resource: key,
         requested: formatResourceValue(key, requested),
-        remaining: formatResourceValue(key, Math.max(0, quota.remaining)),
+        remaining: formatResourceValue(
+          key,
+          quota.remaining.sign < 0 ? ZERO_QUANTITY : quota.remaining
+        ),
         limit: formatResourceValue(key, quota.hard),
       });
     }
