@@ -27,6 +27,7 @@ const stagingIgnore = `\n${externalDockerfile}\n${externalDockerfile}.dockerigno
 const fixtures: string[] = [];
 
 // The actual emitted __main__ runs with only its transport, clock and Azure token process replaced.
+// language=Python
 const driver = String.raw`
 import hashlib
 import http.client
