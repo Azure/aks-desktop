@@ -26,7 +26,11 @@ it('preserves literal Actions expressions in build argument keys and values', ()
     expect(JSON.parse(serialized)).toEqual(buildArguments);
     const restored = spawnSync(
       'python3',
-      ['-I', '-c', 'import json,os; print(json.dumps(json.loads(os.environ["BUILD_ARGUMENTS"])))'],
+      [
+        '-I',
+        '-c',
+        'import json\nimport os\nprint(json.dumps(json.loads(os.environ["BUILD_ARGUMENTS"])))',
+      ],
       { env: { ...process.env, BUILD_ARGUMENTS: serialized }, encoding: 'utf8' }
     );
     expect(restored.status).toBe(0);
