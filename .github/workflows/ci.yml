@@ -191,6 +191,11 @@ jobs:
         if: runner.os == 'Windows'
         uses: ./.github/actions/cache-headlamp-dependencies
 
+      # The Windows release runs these before it builds, so find platform problems here first.
+      - name: Test Windows release wrapper
+        if: runner.os == 'Windows'
+        run: node --test build/esrp-sign.test.cjs build/windows-ci.test.cjs
+
       - name: Test platform build helpers
         run: >-
           npm exec -- tsx --test

@@ -43,8 +43,8 @@ The Windows pipeline now runs the dependency-free regression suite, then
    build result. The agent retains responsibility for its temporary workspace.
 
 The registry/pip proxy settings, package-manager/Node/Go pins, localization,
-lockfile, macOS/Linux workflows, ESRP signing and asset names are unchanged.
-Both Windows installers are required before ESRP signing and verification, then
+lockfile, macOS/Linux workflows and asset names are unchanged.
+Both Windows installers are signed while they are packaged, then verified and
 published together in the `aks-desktop-signed` ADO pipeline artifact. This pipeline
 does not attach assets to a GitHub Release. No new dependency is needed before `ci`.
 
