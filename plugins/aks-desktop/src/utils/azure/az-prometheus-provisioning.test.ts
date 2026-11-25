@@ -49,6 +49,7 @@ function clusterBody(metricsEnabled = false) {
     id: clusterId,
     name: clusterName,
     type: 'Microsoft.ContainerService/managedClusters',
+    eTag: '"etag-1"',
     location: 'eastus',
     sku: { name: 'Base', tier: 'Standard' },
     properties: {
@@ -82,8 +83,9 @@ describe('enableClusterAddonsViaRest', () => {
     vi.unstubAllGlobals();
   });
 
-  test('provisions default RG, AMW, DCE, DCR, DCRA, rule groups, and cluster PUT for new setup', async () => {
+  test.each([false, true])('provisions a new setup with cluster conflict=%j', async conflict => {
     const calls: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
+    let clusterReads = 0;
     mocks.fetch.mockImplementation(async (url: string, init: RequestInit) => {
       const parsed = new URL(url);
       const method = init.method ?? 'GET';
@@ -93,7 +95,24 @@ describe('enableClusterAddonsViaRest', () => {
       calls.push({ method, path: parsed.pathname, body });
 
       if (method === 'GET' && parsed.pathname === clusterId) {
-        return json(clusterBody(false));
+        clusterReads += 1;
+        return json({
+          ...clusterBody(false),
+          eTag: `"rev-${clusterReads}"`,
+          tags: { revision: String(clusterReads) },
+          properties: {
+            ...clusterBody(false).properties,
+            networkProfile: { networkPlugin: 'azure', serviceCidr: '10.0.0.0/16' },
+          },
+        });
+      }
+      if (
+        conflict &&
+        method === 'PUT' &&
+        parsed.pathname === clusterId &&
+        calls.filter(c => c.method === 'PUT' && c.path === clusterId).length === 1
+      ) {
+        return json({ error: { code: 'PreconditionFailed', message: 'Cluster changed' } }, 412);
       }
       if (method === 'GET' && parsed.pathname.endsWith('/providers')) {
         return json({
@@ -151,7 +170,7 @@ describe('enableClusterAddonsViaRest', () => {
       subscriptionId,
       resourceGroup,
       clusterName,
-      addon: ['azure-monitor-metrics', 'keda'],
+      addon: ['azure-monitor-metrics', 'keda', 'vpa'],
     });
 
     expect(result).toEqual({ success: true });
@@ -185,9 +204,20 @@ describe('enableClusterAddonsViaRest', () => {
     );
     expect((winRulePut?.body?.properties as { enabled: boolean }).enabled).toBe(false);
 
-    const clusterPut = calls.find(c => c.method === 'PUT' && c.path === clusterId);
+    const clusterPuts = calls.filter(c => c.method === 'PUT' && c.path === clusterId);
+    const clusterPut = clusterPuts.at(-1);
+    const revision = conflict ? '3' : '2';
     expect(clusterPut?.body?.id).toBeUndefined();
+    expect(clusterPut?.body?.tags).toEqual({ revision });
+    const [, clusterPutInit] = mocks.fetch.mock.calls
+      .filter(([url, init]) => new URL(url).pathname === clusterId && init.method === 'PUT')
+      .at(-1)!;
+    expect(new Headers(clusterPutInit.headers).get('if-match')).toBe(`"rev-${revision}"`);
     const props = clusterPut?.body?.properties as Record<string, unknown>;
+    expect(props.networkProfile).toEqual({
+      networkPlugin: 'azure',
+      serviceCidr: '10.0.0.0/16',
+    });
     expect(props.provisioningState).toBeUndefined();
     expect(props.azureMonitorProfile).toEqual({
       metrics: {
@@ -195,7 +225,14 @@ describe('enableClusterAddonsViaRest', () => {
         kubeStateMetrics: { metricLabelsAllowlist: '', metricAnnotationsAllowList: '' },
       },
     });
-    expect(props.workloadAutoScalerProfile).toEqual({ keda: { enabled: true } });
+    expect(props.workloadAutoScalerProfile).toEqual({
+      keda: { enabled: true },
+      verticalPodAutoscaler: { enabled: true },
+    });
+    expect(clusterPuts).toHaveLength(conflict ? 2 : 1);
+    expect(
+      calls.filter(c => c.method === 'PUT' && c.path.includes('/dataCollectionRules/'))
+    ).toHaveLength(1);
   });
 
   test('reuses existing default RG and AMW without recreating them', async () => {
@@ -256,6 +293,214 @@ describe('enableClusterAddonsViaRest', () => {
     ).resolves.toEqual({ success: true });
     expect(mocks.fetch).toHaveBeenCalledOnce();
   });
+
+  test.each([
+    { addons: ['keda'] },
+    { addons: ['vpa'] },
+    { addons: ['keda', 'vpa'] },
+    { addons: ['azure-monitor-metrics', 'keda', 'vpa'] },
+  ] as const)('skips writes when every selected addon is enabled: $addons', async ({ addons }) => {
+    const cluster = clusterBody(true);
+    mocks.fetch.mockResolvedValueOnce(
+      json({
+        ...cluster,
+        eTag: undefined,
+        properties: {
+          ...cluster.properties,
+          workloadAutoScalerProfile: {
+            keda: { enabled: true },
+            verticalPodAutoscaler: { enabled: true },
+          },
+        },
+      })
+    );
+    expect(
+      await enableClusterAddonsViaRest({
+        subscriptionId,
+        resourceGroup,
+        clusterName,
+        addon: [...addons],
+      })
+    ).toEqual({ success: true });
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  });
+
+  test.each([
+    { state: 'Deleting', metricsEnabled: true, conflict: false },
+    { state: 'Deleting', metricsEnabled: false, conflict: false },
+    { state: 'Deleting', metricsEnabled: true, conflict: true },
+    { state: 'Canceling', metricsEnabled: true, conflict: false },
+    { state: 'Canceling', metricsEnabled: true, conflict: true },
+    { state: 'Cancelling', metricsEnabled: false, conflict: false },
+    { state: 'Cancelling', metricsEnabled: true, conflict: true },
+  ])(
+    'rejects $state clusters with metrics=$metricsEnabled and conflict=$conflict',
+    async ({ state, metricsEnabled, conflict }) => {
+      const cluster = clusterBody(metricsEnabled);
+      if (conflict) {
+        mocks.fetch
+          .mockResolvedValueOnce(json(cluster))
+          .mockResolvedValueOnce(
+            json({ error: { code: 'PreconditionFailed', message: 'Cluster changed' } }, 412)
+          );
+      }
+      mocks.fetch.mockResolvedValueOnce(
+        json({
+          ...cluster,
+          properties: {
+            ...cluster.properties,
+            provisioningState: state,
+            workloadAutoScalerProfile: {
+              keda: { enabled: true },
+              verticalPodAutoscaler: { enabled: true },
+            },
+          },
+        })
+      );
+
+      expect(
+        await enableClusterAddonsViaRest({
+          subscriptionId,
+          resourceGroup,
+          clusterName,
+          addon: ['azure-monitor-metrics', 'keda', 'vpa'],
+        })
+      ).toMatchObject({
+        success: false,
+        error: expect.stringContaining(
+          state === 'Deleting'
+            ? 'Cannot enable addons while the cluster is being deleted'
+            : 'Retry after cancellation completes'
+        ),
+      });
+      expect(mocks.fetch).toHaveBeenCalledTimes(conflict ? 3 : 1);
+      expect(mocks.registerResourceProvider).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(['keda', 'vpa', 'combined'] as const)(
+    'enables %s with one conditional non-blocking PUT',
+    async selection => {
+      mocks.fetch
+        .mockResolvedValueOnce(json(clusterBody(true)))
+        .mockResolvedValueOnce(json({ properties: { provisioningState: 'Updating' } }, 202));
+      expect(
+        await enableClusterAddonsViaRest({
+          subscriptionId,
+          resourceGroup,
+          clusterName,
+          addon: selection === 'combined' ? ['keda', 'vpa'] : selection,
+        })
+      ).toEqual({ success: true });
+      expect(mocks.fetch).toHaveBeenCalledTimes(2);
+      const [url, init] = mocks.fetch.mock.calls[1];
+      expect(new URL(url).searchParams.get('api-version')).toBe('2026-01-01');
+      expect(init.method).toBe('PUT');
+      expect(new Headers(init.headers).get('if-match')).toBe('"etag-1"');
+    }
+  );
+
+  test('uses a response-header ETag and refuses an unprotected write when no ETag is available', async () => {
+    const cluster = { ...clusterBody(), eTag: undefined };
+    mocks.fetch
+      .mockResolvedValueOnce(json(cluster, 200, { etag: '"header-etag"' }))
+      .mockResolvedValueOnce(json({}, 202));
+    expect(
+      await enableClusterAddonsViaRest({
+        subscriptionId,
+        resourceGroup,
+        clusterName,
+        addon: 'keda',
+      })
+    ).toEqual({ success: true });
+    expect(new Headers(mocks.fetch.mock.calls[1][1].headers).get('if-match')).toBe('"header-etag"');
+    mocks.fetch.mockClear();
+    mocks.fetch.mockResolvedValueOnce(json(cluster));
+    expect(
+      await enableClusterAddonsViaRest({ subscriptionId, resourceGroup, clusterName, addon: 'vpa' })
+    ).toMatchObject({
+      success: false,
+      error: expect.stringContaining('missing an ETag'),
+    });
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  });
+
+  test.each([undefined, '', ' ', '*'])(
+    'rejects an unsafe initial ETag (%j) before provisioning Prometheus artifacts',
+    async eTag => {
+      mocks.fetch.mockResolvedValueOnce(json({ ...clusterBody(false), eTag }));
+      expect(
+        await enableClusterAddonsViaRest({
+          subscriptionId,
+          resourceGroup,
+          clusterName,
+          addon: ['azure-monitor-metrics', 'keda'],
+        })
+      ).toMatchObject({
+        success: false,
+        error: expect.stringContaining('missing an ETag'),
+      });
+      expect(mocks.fetch).toHaveBeenCalledOnce();
+      expect(mocks.registerResourceProvider).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([
+    {
+      status: 400,
+      body: { error: { code: 'InvalidParameter', message: 'Invalid update' } },
+      message: 'Invalid update',
+    },
+    {
+      status: 409,
+      body: { error: { code: 'OperationNotAllowed', message: 'Cluster is updating' } },
+      message: 'Cluster is updating',
+    },
+    {
+      status: 200,
+      body: {
+        properties: {
+          provisioningState: 'Failed',
+          status: { provisioningError: { code: 'AddonError', message: 'Addon failed' } },
+        },
+      },
+      message: 'AddonError: Addon failed',
+    },
+    {
+      status: 200,
+      body: {
+        properties: {
+          provisioningState: 'Failed',
+          status: { provisioningError: { code: 'AddonError' } },
+        },
+      },
+      message: 'AddonError: Cluster update ended in Failed',
+    },
+    {
+      status: 200,
+      body: { properties: { provisioningState: 'Canceled' } },
+      message: 'Cluster update ended in Canceled',
+    },
+  ])(
+    'reports failed cluster updates without retrying: $status/$message',
+    async ({ status, body, message }) => {
+      mocks.fetch
+        .mockResolvedValueOnce(json(clusterBody()))
+        .mockResolvedValueOnce(json(body, status));
+      expect(
+        await enableClusterAddonsViaRest({
+          subscriptionId,
+          resourceGroup,
+          clusterName,
+          addon: ['keda', 'vpa'],
+        })
+      ).toMatchObject({
+        success: false,
+        error: expect.stringContaining(message),
+      });
+      expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    }
+  );
 
   test('reports authentication, authorization, and partial failures cleanly for safe retry', async () => {
     mocks.getSubscriptionCredential.mockReturnValueOnce({
@@ -466,19 +711,16 @@ describe('enableClusterAddonsViaRest', () => {
     expect(result).toEqual({ success: true });
     expect(putBody).toMatchObject({
       location: 'eastus',
-      eTag: 'etag-1',
       tags: { env: 'prod' },
       properties: {
         workloadAutoScalerProfile: { keda: { enabled: true } },
-        agentPoolProfiles: [{ name: 'system', count: 3, vmSize: 'Standard_DS2_v2' }],
       },
     });
     expect(putBody).not.toHaveProperty('id');
+    expect(putBody).not.toHaveProperty('eTag');
     expect(putBody?.properties).not.toHaveProperty('powerState');
     expect(putBody?.properties).not.toHaveProperty('fqdn');
-    expect((putBody?.properties as any)?.agentPoolProfiles?.[0]).not.toHaveProperty(
-      'nodeImageVersion'
-    );
+    expect(putBody?.properties).not.toHaveProperty('agentPoolProfiles');
   });
 
   test('polls HTTP 200 azure-asyncoperation with credential-only override and Location resource state', async () => {
@@ -495,7 +737,7 @@ describe('enableClusterAddonsViaRest', () => {
       const url = new URL(input);
       calls.push(`${init?.method ?? 'GET'} ${url.pathname}`);
       if (url.pathname.endsWith(`/managedClusters/${clusterName}`)) {
-        return json({ id: dceClusterUrl, location: 'eastus', properties: {} });
+        return json({ id: dceClusterUrl, eTag: 'etag-1', location: 'eastus', properties: {} });
       }
       if (url.pathname.endsWith('/providers')) {
         return json({
@@ -598,7 +840,225 @@ describe('enableClusterAddonsViaRest', () => {
     expect(result).toEqual({ success: true });
     expect(getCount).toBe(2);
     expect(putCount).toBe(2);
+    const writes = mocks.fetch.mock.calls.filter(([, init]) => init?.method === 'PUT');
+    expect(writes.map(([, init]) => new Headers(init.headers).get('if-match'))).toEqual([
+      'etag-1',
+      'etag-2',
+    ]);
+    expect(JSON.parse(writes[1][1].body)).toMatchObject({ tags: { rev: '2' } });
   });
+
+  test.each([false, undefined])(
+    'stops when a conflict re-read shows Prometheus enabled=%j',
+    async enabled => {
+      mocks.fetch
+        .mockResolvedValueOnce(json(clusterBody(true)))
+        .mockResolvedValueOnce(
+          json({ error: { code: 'PreconditionFailed', message: 'Cluster changed' } }, 412)
+        )
+        .mockResolvedValueOnce(
+          json({
+            ...clusterBody(false),
+            eTag: '"rev-2"',
+            properties: {
+              ...clusterBody(false).properties,
+              ...(enabled === false && {
+                azureMonitorProfile: { metrics: { enabled } },
+              }),
+            },
+          })
+        );
+
+      expect(
+        await enableClusterAddonsViaRest({
+          subscriptionId,
+          resourceGroup,
+          clusterName,
+          addon: ['azure-monitor-metrics', 'keda', 'vpa'],
+        })
+      ).toMatchObject({
+        success: false,
+        error: expect.stringContaining('Retry addon enablement to restore monitoring resources'),
+      });
+      expect(mocks.fetch).toHaveBeenCalledTimes(3);
+      expect(mocks.fetch.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1);
+      expect(mocks.registerResourceProvider).not.toHaveBeenCalled();
+    }
+  );
+
+  test('protects overlapping KEDA and mixed Prometheus/VPA updates from lost configuration', async () => {
+    let releaseReads!: () => void;
+    const bothReads = new Promise<void>(resolve => {
+      releaseReads = resolve;
+    });
+    let reads = 0;
+    let revision = 1;
+    let saved: Record<string, unknown> = { ...clusterBody(true), tags: { env: 'prod' } };
+    const writeTags: string[] = [];
+    mocks.fetch.mockImplementation(async (input: string, init: RequestInit) => {
+      expect(new URL(input).pathname).toBe(clusterId);
+      if (init.method === 'GET') {
+        const snapshot = { ...saved, eTag: `"rev-${revision}"` };
+        reads += 1;
+        if (reads <= 2) {
+          if (reads === 2) releaseReads();
+          await bothReads;
+        }
+        return json(snapshot);
+      }
+      expect(init.method).toBe('PUT');
+      const tag = new Headers(init.headers).get('if-match');
+      writeTags.push(tag ?? '');
+      if (tag !== `"rev-${revision}"`) {
+        return json({ error: { code: 'PreconditionFailed', message: 'ETag mismatch' } }, 412);
+      }
+      saved = JSON.parse(String(init.body));
+      revision += 1;
+      return json({}, 202);
+    });
+    const results = await Promise.all([
+      enableClusterAddonsViaRest({ subscriptionId, resourceGroup, clusterName, addon: 'keda' }),
+      enableClusterAddonsViaRest({
+        subscriptionId,
+        resourceGroup,
+        clusterName,
+        addon: ['azure-monitor-metrics', 'vpa'],
+      }),
+    ]);
+    expect(results).toEqual([{ success: true }, { success: true }]);
+    expect(writeTags).toEqual(['"rev-1"', '"rev-1"', '"rev-2"']);
+    expect(saved).toMatchObject({
+      tags: { env: 'prod' },
+      properties: {
+        kubernetesVersion: '1.31.0',
+        azureMonitorProfile: clusterBody(true).properties.azureMonitorProfile,
+        workloadAutoScalerProfile: {
+          keda: { enabled: true },
+          verticalPodAutoscaler: { enabled: true },
+        },
+      },
+    });
+    expect(mocks.registerResourceProvider).not.toHaveBeenCalled();
+  });
+
+  test('preserves a concurrent pool-only scale without a cluster ETag change', async () => {
+    let pools = [{ name: 'system', count: 3, vmSize: 'Standard_DS2_v2', eTag: 'pool-1' }];
+    mocks.fetch.mockImplementation(async (input: string, init: RequestInit) => {
+      expect(new URL(input).pathname).toBe(clusterId);
+      if (init.method === 'GET') {
+        return json({
+          ...clusterBody(true),
+          properties: { ...clusterBody(true).properties, agentPoolProfiles: pools },
+        });
+      }
+      expect(init.method).toBe('PUT');
+      expect(new Headers(init.headers).get('if-match')).toBe('"etag-1"');
+      pools = [{ ...pools[0], count: 5, eTag: 'pool-2' }];
+      const body = JSON.parse(String(init.body));
+      expect(body.properties).not.toHaveProperty('agentPoolProfiles');
+      pools = body.properties.agentPoolProfiles ?? pools;
+      expect(body.properties.workloadAutoScalerProfile).toEqual({
+        keda: { enabled: true },
+        verticalPodAutoscaler: { enabled: true },
+      });
+      return json({}, 202);
+    });
+    expect(
+      await enableClusterAddonsViaRest({
+        subscriptionId,
+        resourceGroup,
+        clusterName,
+        addon: ['azure-monitor-metrics', 'keda', 'vpa'],
+      })
+    ).toEqual({ success: true });
+    expect(pools).toEqual([
+      { name: 'system', count: 5, vmSize: 'Standard_DS2_v2', eTag: 'pool-2' },
+    ]);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('stops after a second precondition failure', async () => {
+    mocks.fetch.mockImplementation(async (_input: string, init: RequestInit) =>
+      init.method === 'GET'
+        ? json(clusterBody())
+        : json({ error: { code: 'PreconditionFailed', message: 'Cluster changed again' } }, 412)
+    );
+    expect(
+      await enableClusterAddonsViaRest({ subscriptionId, resourceGroup, clusterName, addon: 'vpa' })
+    ).toMatchObject({
+      success: false,
+      error: expect.stringContaining('Cluster changed again'),
+    });
+    expect(mocks.fetch.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(2);
+  });
+
+  test('skips the retry PUT when another writer already enabled the selected addons', async () => {
+    const cluster = clusterBody();
+    mocks.fetch
+      .mockResolvedValueOnce(json(cluster))
+      .mockResolvedValueOnce(
+        json({ error: { code: 'PreconditionFailed', message: 'Cluster changed' } }, 412)
+      )
+      .mockResolvedValueOnce(
+        json({
+          ...cluster,
+          eTag: '"rev-2"',
+          properties: {
+            ...cluster.properties,
+            workloadAutoScalerProfile: {
+              keda: { enabled: true },
+              verticalPodAutoscaler: { enabled: true },
+            },
+          },
+        })
+      );
+    expect(
+      await enableClusterAddonsViaRest({
+        subscriptionId,
+        resourceGroup,
+        clusterName,
+        addon: ['keda', 'vpa'],
+      })
+    ).toEqual({ success: true });
+    expect(mocks.fetch.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1);
+  });
+
+  test.each(['Failed', 'Canceled', 'Cancelled'])(
+    'resubmits enabled addons in %s state on the initial read and after a conflict',
+    async provisioningState => {
+      const cluster = clusterBody(true);
+      const failedCluster = {
+        ...cluster,
+        properties: {
+          ...cluster.properties,
+          provisioningState,
+          workloadAutoScalerProfile: {
+            keda: { enabled: true },
+            verticalPodAutoscaler: { enabled: true },
+          },
+        },
+      };
+      mocks.fetch
+        .mockResolvedValueOnce(json(failedCluster))
+        .mockResolvedValueOnce(
+          json({ error: { code: 'PreconditionFailed', message: 'Cluster changed' } }, 412)
+        )
+        .mockResolvedValueOnce(json({ ...failedCluster, eTag: '"rev-2"' }))
+        .mockResolvedValueOnce(json({ properties: { provisioningState: 'Updating' } }, 202));
+
+      expect(
+        await enableClusterAddonsViaRest({
+          subscriptionId,
+          resourceGroup,
+          clusterName,
+          addon: ['azure-monitor-metrics', 'keda', 'vpa'],
+        })
+      ).toEqual({ success: true });
+      const writes = mocks.fetch.mock.calls.filter(([, init]) => init.method === 'PUT');
+      expect(writes).toHaveLength(2);
+      expect(new Headers(writes[1][1].headers).get('if-match')).toBe('"rev-2"');
+    }
+  );
 
   test('accepts Unicode resource group names and polls/rejects reused AMW provisioning states', async () => {
     const unicodeRg = 'équipe-生产环境';
@@ -609,7 +1069,7 @@ describe('enableClusterAddonsViaRest', () => {
     mocks.fetch.mockImplementation(async (input: string, init?: RequestInit) => {
       const url = new URL(input);
       if (url.pathname.endsWith(`/managedClusters/${clusterName}`)) {
-        return json({ id: clusterId, location: 'eastus', properties: {} });
+        return json({ id: clusterId, eTag: 'etag-1', location: 'eastus', properties: {} });
       }
       if (url.pathname.endsWith('/providers')) {
         return json({
@@ -674,7 +1134,7 @@ describe('enableClusterAddonsViaRest', () => {
     mocks.fetch.mockImplementation(async (input: string, init?: RequestInit) => {
       const url = new URL(input);
       if (url.pathname.endsWith(`/managedClusters/${clusterName}`)) {
-        return json({ id: clusterId, location: 'eastus', properties: {} });
+        return json({ id: clusterId, eTag: 'etag-1', location: 'eastus', properties: {} });
       }
       if (url.pathname.endsWith('/providers')) {
         return json({
@@ -725,7 +1185,7 @@ describe('enableClusterAddonsViaRest', () => {
     mocks.fetch.mockImplementation(async (input: string, init?: RequestInit) => {
       const url = new URL(input);
       if (url.pathname.endsWith(`/managedClusters/${clusterName}`)) {
-        return json({ id: clusterId, location: 'eastus', properties: {} });
+        return json({ id: clusterId, eTag: 'etag-1', location: 'eastus', properties: {} });
       }
       if (url.pathname.endsWith('/providers')) {
         return json({
