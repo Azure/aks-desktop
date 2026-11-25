@@ -98,6 +98,28 @@ test('rejects a wrong-tenant token before sending DELETE', async () => {
   expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
+test.each([undefined, 'AzureUSGovernment'])(
+  'resolves deletion cloud defaults with cloudName %s',
+  async cloudName => {
+    cloud.endpoint = 'https://management.usgovcloudapi.net';
+    cloud.audience = 'https://management.core.usgovcloudapi.net/';
+    expect(await deleteManagedNamespace({ ...coordinates, cloudName })).toMatchObject({
+      success: true,
+    });
+    expect(mocks.command.mock.calls[0]).toEqual([
+      'az',
+      cloudName
+        ? ['cloud', 'show', '--name', cloudName, '--output', 'json']
+        : ['cloud', 'show', '--output', 'json'],
+    ]);
+    expect(String(mocks.fetch.mock.calls[0][0]).startsWith(`${cloud.endpoint}/`)).toBe(true);
+    expect(mocks.command).toHaveBeenCalledWith(
+      'az',
+      expect.arrayContaining(['--scope', `${cloud.audience}/.default`])
+    );
+  }
+);
+
 test.each([
   {
     endpoint: 'https://management.usgovcloudapi.net',

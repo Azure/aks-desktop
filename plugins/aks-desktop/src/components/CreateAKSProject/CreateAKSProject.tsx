@@ -96,6 +96,7 @@ function CreateAKSProject() {
         {...wizard}
         azureResourcesLoading={wizard.azureResources.loading}
         projectName={wizard.formData.projectName}
+        onRetryError={wizard.formData.clusterType !== 'aksarc' ? wizard.handleSubmit : undefined}
         onNavigateToProject={url => history.push(url)}
         onDismissError={() => {
           wizard.setCreationError(null);

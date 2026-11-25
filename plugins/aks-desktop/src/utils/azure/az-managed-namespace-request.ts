@@ -1,0 +1,53 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the Apache 2.0.
+
+import { K8S_DNS_LABEL_PATTERN } from '../kubernetes/k8sNames';
+import { isValidGuid } from './az-cli-core';
+import { getAzureCloudEndpoints } from './az-cloud';
+import { AzureRequestError } from './az-http';
+import type { AksClusterReadOptions } from './az-managed-clusters';
+import { getSubscriptionCredential } from './az-token';
+
+/** Identifies a managed namespace and its ARM authentication and request options. */
+export type ManagedNamespaceRequestOptions = AksClusterReadOptions & {
+  namespaceName: string;
+  /** Uses the active CLI cloud when omitted. */
+  cloudName?: string;
+};
+
+/** Validates the namespace target and resolves its ARM URL, cloud and credential. */
+export async function managedNamespaceRequest(options: ManagedNamespaceRequestOptions) {
+  if (options.clusterType && options.clusterType !== 'aks') {
+    throw new AzureRequestError('Managed namespace requests do not support Arc clusters');
+  }
+  const { subscriptionId, resourceGroup, clusterName, namespaceName } = options;
+  if (!isValidGuid(subscriptionId)) {
+    throw new AzureRequestError('The subscription ID must be a GUID.');
+  }
+  for (const [field, value] of Object.entries({ resourceGroup, clusterName })) {
+    if (!value?.trim() || ['.', '..'].includes(value) || /[/\\]/.test(value)) {
+      throw new AzureRequestError(
+        `Invalid ${field}: expected a nonempty name without slashes, other than "." or "..".`
+      );
+    }
+  }
+  if (typeof namespaceName !== 'string' || !K8S_DNS_LABEL_PATTERN.test(namespaceName)) {
+    throw new AzureRequestError('The namespace name must be a Kubernetes DNS label.');
+  }
+  const cloud =
+    !options.credential && (!options.endpoint || !options.scope)
+      ? await getAzureCloudEndpoints(options.cloudName, options.signal)
+      : undefined;
+  return {
+    ...options,
+    endpoint: options.endpoint ?? cloud?.endpoint,
+    scope: options.scope ?? cloud?.scope,
+    credential: options.credential ?? getSubscriptionCredential(subscriptionId),
+    url: `/subscriptions/${subscriptionId}/resourceGroups/${encodeURIComponent(
+      resourceGroup
+    )}/providers/Microsoft.ContainerService/managedClusters/${encodeURIComponent(
+      clusterName
+    )}/managedNamespaces/${encodeURIComponent(namespaceName)}`,
+    apiVersion: '2026-01-01',
+  };
+}

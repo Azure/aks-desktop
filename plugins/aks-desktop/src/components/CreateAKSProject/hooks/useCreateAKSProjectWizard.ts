@@ -9,7 +9,10 @@ import { checkClusterAccessible } from '../../../utils/azure/aksHybridEdgeProxy'
 import { debugLog } from '../../../utils/azure/az-cli-core';
 import { assignAzureRoles } from '../../../utils/azure/az-identity';
 import { checkNamespaceExists } from '../../../utils/azure/az-namespace-access';
-import { createManagedNamespace } from '../../../utils/azure/az-namespaces';
+import {
+  createManagedNamespace,
+  type ManagedNamespaceCreation,
+} from '../../../utils/azure/az-namespaces';
 import { registerContainerServiceProvider } from '../../../utils/azure/az-resource-providers';
 import { computeArcProjectRoles } from '../../../utils/azure/identityRoles';
 import { assignRolesToNamespace } from '../../../utils/azure/roleAssignment';
@@ -171,6 +174,13 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
   const isMountedRef = useRef(false);
   /** Monotonic owner token so cancelled attempts cannot clear a newer attempt's UI. */
   const submissionIdRef = useRef(0);
+  const submissionInProgressRef = useRef<string | null>(null);
+  /** Retains accepted or completed creation for the current namespace settings. */
+  const namespaceCreationRef = useRef<
+    | { key: string; stage: 'accepted'; creation: ManagedNamespaceCreation }
+    | { key: string; stage: 'completed' }
+    | null
+  >(null);
   // Live accessibility of the selected Arc (AKS Hybrid & Edge) cluster, determined
   // by a real Kubernetes API probe rather than a cached Arc heartbeat. `accessible`
   // is `null` when not applicable (managed cluster, none selected, or not connected).
@@ -201,6 +211,27 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
   );
   const registrationTenant = registrationSubscription?.tenant;
   const registrationCloud = registrationSubscription?.environmentName;
+  const namespaceCreationKey = JSON.stringify([
+    formData.subscription,
+    formData.resourceGroup,
+    formData.cluster,
+    formData.clusterType ?? 'aks',
+    formData.projectName,
+    formData.cpuRequest,
+    formData.cpuLimit,
+    formData.memoryRequest,
+    formData.memoryLimit,
+    formData.ingress,
+    formData.egress,
+    registrationTenant,
+    registrationCloud,
+  ]);
+  useEffect(() => {
+    namespaceCreationRef.current = null;
+    if (submissionInProgressRef.current !== null) {
+      registrationAbortRef.current?.abort();
+    }
+  }, [namespaceCreationKey]);
   const clusterCapabilities = useClusterCapabilities();
   const namespaceCheck = useNamespaceCheck();
 
@@ -465,7 +496,13 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
    * cancelled attempt still owns that state, never over a newer submission.
    */
   const handleSubmit = async () => {
-    if (!isMountedRef.current || !adoptManagedClusterScope()) return;
+    if (
+      !isMountedRef.current ||
+      submissionInProgressRef.current === namespaceCreationKey ||
+      !adoptManagedClusterScope()
+    )
+      return;
+    submissionInProgressRef.current = namespaceCreationKey;
     if (registrationAbortRef.current?.signal.aborted) {
       startProviderRegistration(formData.subscription, registrationTenant, registrationCloud);
     }
@@ -711,31 +748,54 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
         if (aborted) return;
 
         setCreationProgress(`${t('Initiating managed namespace creation')}...`);
-        const namespaceResult = await createManagedNamespace({
-          clusterName: formData.cluster,
-          resourceGroup: formData.resourceGroup,
-          namespaceName: formData.projectName,
-          subscriptionId: formData.subscription,
-          cpuRequest: formData.cpuRequest,
-          cpuLimit: formData.cpuLimit,
-          memoryRequest: formData.memoryRequest,
-          memoryLimit: formData.memoryLimit,
-          ingressPolicy: formData.ingress,
-          egressPolicy: formData.egress,
-          labels: {
-            [PROJECT_ID_LABEL]: formData.projectName,
-            [PROJECT_MANAGED_BY_LABEL]: PROJECT_MANAGED_BY_VALUE,
-            [SUBSCRIPTION_LABEL]: formData.subscription,
-            [RESOURCE_GROUP_LABEL]: formData.resourceGroup,
-          },
-        });
+        const requestOptions = {
+          signal: registrationSignal,
+          tenantId: registrationTenant,
+          cloudName: registrationCloud,
+        };
+        const checkpoint = namespaceCreationRef.current;
+        if (checkpoint?.key !== namespaceCreationKey || checkpoint.stage !== 'completed') {
+          const namespaceResult =
+            checkpoint?.key === namespaceCreationKey && checkpoint.stage === 'accepted'
+              ? await checkpoint.creation.waitForCompletion({ signal: registrationSignal })
+              : await createManagedNamespace({
+                  ...requestOptions,
+                  clusterName: formData.cluster,
+                  resourceGroup: formData.resourceGroup,
+                  namespaceName: formData.projectName,
+                  subscriptionId: formData.subscription,
+                  cpuRequest: formData.cpuRequest,
+                  cpuLimit: formData.cpuLimit,
+                  memoryRequest: formData.memoryRequest,
+                  memoryLimit: formData.memoryLimit,
+                  ingressPolicy: formData.ingress,
+                  egressPolicy: formData.egress,
+                  labels: {
+                    [PROJECT_ID_LABEL]: formData.projectName,
+                    [PROJECT_MANAGED_BY_LABEL]: PROJECT_MANAGED_BY_VALUE,
+                    [SUBSCRIPTION_LABEL]: formData.subscription,
+                    [RESOURCE_GROUP_LABEL]: formData.resourceGroup,
+                  },
+                  onAccepted: creation => {
+                    if (!aborted && isCurrentSubmission()) {
+                      namespaceCreationRef.current = {
+                        key: namespaceCreationKey,
+                        stage: 'accepted',
+                        creation,
+                      };
+                    }
+                  },
+                });
 
-        if (!namespaceResult.success) {
-          throw new Error(
-            t('Namespace creation failed: {{message}}', {
-              message: namespaceResult.error || t('Unknown error'),
-            })
-          );
+          if (!namespaceResult.success) {
+            throw new Error(
+              t('Namespace creation failed: {{message}}', {
+                message: namespaceResult.error || t('Unknown error'),
+              })
+            );
+          }
+          if (aborted || !isCurrentSubmission()) return;
+          namespaceCreationRef.current = { key: namespaceCreationKey, stage: 'completed' };
         }
 
         if (aborted) return;
@@ -764,7 +824,8 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
               formData.cluster,
               formData.resourceGroup,
               formData.projectName,
-              formData.subscription
+              formData.subscription,
+              requestOptions
             );
             if (aborted) return;
 
@@ -857,7 +918,8 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
               formData.cluster,
               formData.resourceGroup,
               formData.projectName,
-              formData.subscription
+              formData.subscription,
+              requestOptions
             );
 
             if (aborted) return;
@@ -972,6 +1034,7 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
       setIsCreating(false);
       setCreationProgress('');
     } finally {
+      if (isCurrentSubmission()) submissionInProgressRef.current = null;
       registrationSignal?.removeEventListener('abort', onRegistrationAbort);
       // Clear the 10-minute guard timer so it cannot fire (and cause an unhandled
       // rejection) after creationPromise has already won the Promise.race.

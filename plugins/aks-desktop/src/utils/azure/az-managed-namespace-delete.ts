@@ -1,39 +1,24 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 
-import { K8S_DNS_LABEL_PATTERN } from '../kubernetes/k8sNames';
-import type { ClusterType } from './aks';
-import { getErrorMessage, isValidGuid } from './az-cli-core';
-import { getAzureCloudEndpoints } from './az-cloud';
+import { getErrorMessage } from './az-cli-core';
 import {
   ARM_ENDPOINT,
-  type AzRequestOptions,
   azRequestRaw,
   type AzResponse,
   AzureRequestError,
   waitForAzureRetry,
 } from './az-http';
-import { getSubscriptionCredential } from './az-token';
+import {
+  managedNamespaceRequest,
+  type ManagedNamespaceRequestOptions,
+} from './az-managed-namespace-request';
 
 /**
- * Managed namespace coordinates and transport overrides. timeoutMs defaults to
+ * Managed namespace target and transport overrides. timeoutMs defaults to
  * ten minutes for the entire DELETE/poll sequence, not one minute per HTTP request.
  */
-export type ManagedNamespaceDeleteOptions = Pick<
-  AzRequestOptions,
-  'credential' | 'tenantId' | 'endpoint' | 'scope' | 'signal' | 'timeoutMs'
-> & {
-  /** Explicit Azure subscription GUID used by the URL and default credential. */
-  subscriptionId: string;
-  /** Cluster resource group; parent dot segments and slashes are rejected. */
-  resourceGroup: string;
-  /** Managed AKS resource name, not a kubeconfig context or ARM ID. */
-  clusterName: string;
-  /** Kubernetes DNS-1123 label, validated before authentication or HTTP. */
-  namespaceName: string;
-  /** Optional discriminator; Arc is rejected before any managed-namespace request. */
-  clusterType?: ClusterType;
-};
+export type ManagedNamespaceDeleteOptions = ManagedNamespaceRequestOptions;
 
 /** Fields used from ARM operation-status and managed-namespace polling responses. */
 interface OperationStatus {
@@ -118,45 +103,12 @@ export async function deleteManagedNamespaceViaRest(
     timeoutMs
   );
   try {
-    if (options.clusterType && options.clusterType !== 'aks') {
-      throw new AzureRequestError('Managed namespace deletion does not support Arc clusters');
-    }
-    if (
-      typeof options.namespaceName !== 'string' ||
-      !K8S_DNS_LABEL_PATTERN.test(options.namespaceName)
-    ) {
-      throw new AzureRequestError('Invalid Kubernetes namespace name');
-    }
-    if (
-      !isValidGuid(options.subscriptionId) ||
-      ![options.resourceGroup, options.clusterName].every(
-        value => value?.trim() && !['.', '..'].includes(value) && !/[/\\]/.test(value)
-      )
-    ) {
-      throw new AzureRequestError(
-        'Valid subscription, resource group, cluster and namespace are required'
-      );
-    }
-    const url = `/subscriptions/${encodeURIComponent(
-      options.subscriptionId
-    )}/resourceGroups/${encodeURIComponent(
-      options.resourceGroup
-    )}/providers/Microsoft.ContainerService/managedClusters/${encodeURIComponent(
-      options.clusterName
-    )}/managedNamespaces/${encodeURIComponent(options.namespaceName)}`;
-    const cloud =
-      !options.credential && (!options.endpoint || !options.scope)
-        ? await getAzureCloudEndpoints(undefined, controller.signal)
-        : undefined;
-    const request = {
+    const request = await managedNamespaceRequest({
       ...options,
-      endpoint: options.endpoint ?? cloud?.endpoint,
-      scope: options.scope ?? cloud?.scope,
-      credential: options.credential ?? getSubscriptionCredential(options.subscriptionId),
       signal: controller.signal,
       timeoutMs,
-      apiVersion: '2026-01-01',
-    };
+    });
+    const { url } = request;
     let response: AzResponse<OperationStatus>;
     try {
       response = await azRequestRaw<OperationStatus>({ ...request, url, method: 'DELETE' });
