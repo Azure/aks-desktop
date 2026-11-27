@@ -1,0 +1,93 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the Apache 2.0.
+
+import '@testing-library/jest-dom/vitest';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
+import React from 'react';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+
+vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
+  useTranslation: () => ({ t: (text: string) => text }),
+}));
+
+import { setClusterSettings, setPrivateApiServerFact } from '../../utils/shared/clusterSettings';
+import PrivateClusterStatus from './PrivateClusterStatus';
+
+const PUBLIC_SERVER = 'https://aks-1-dns-abc123.hcp.eastus.azmk8s.io:443';
+const PRIVATE_SERVER = 'https://aks-1-dns-abc123.4f1c.privatelink.eastus.azmk8s.io:443';
+
+/**
+ * Calls the status callback as a plain function inside its own component, the
+ * way Headlamp's cluster table runs registered status callbacks.
+ */
+function StatusCell({ cluster }: { cluster: { name: string; server?: string } }) {
+  return PrivateClusterStatus({ cluster, error: null });
+}
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+describe('PrivateClusterStatus', () => {
+  test('is a plain function, not a memo or class component', () => {
+    expect(typeof PrivateClusterStatus).toBe('function');
+    expect((PrivateClusterStatus as unknown as { $$typeof?: symbol }).$$typeof).toBeUndefined();
+    expect(PrivateClusterStatus.prototype?.isReactComponent).toBeUndefined();
+  });
+
+  test.each([
+    ['an unregistered public cluster', 'kind-1', PUBLIC_SERVER, undefined],
+    [
+      'a registered cluster with no fact yet',
+      'aks-1',
+      PUBLIC_SERVER,
+      { azureRegistration: { subscriptionId: 'sub-1', resourceGroup: 'rg-1' } },
+    ],
+    ['a confirmed public cluster', 'aks-1', PRIVATE_SERVER, { privateApiServer: false }],
+    [
+      'an AKS Hybrid & Edge cluster',
+      'arc-1',
+      PRIVATE_SERVER,
+      { clusterType: 'aksarc' as const, privateApiServer: true },
+    ],
+  ])('returns null for %s so Headlamp shows its own status', (_label, name, server, settings) => {
+    if (settings) {
+      setClusterSettings(name, settings);
+    }
+    const { result } = renderHook(() =>
+      PrivateClusterStatus({ cluster: { name, server }, error: null })
+    );
+    expect(result.current).toBeNull();
+  });
+
+  test('returns null without a cluster', () => {
+    const { result } = renderHook(() =>
+      PrivateClusterStatus({ cluster: undefined as never, error: null })
+    );
+    expect(result.current).toBeNull();
+  });
+
+  test('marks a cluster whose stored fact is private', () => {
+    setClusterSettings('aks-1', { privateApiServer: true });
+    render(<StatusCell cluster={{ name: 'aks-1', server: PUBLIC_SERVER }} />);
+    expect(screen.getByText('Private cluster')).toBeInTheDocument();
+    expect(screen.getByTestId('private-cluster-lock')).toBeInTheDocument();
+  });
+
+  test('marks a privatelink cluster without Azure metadata', () => {
+    render(<StatusCell cluster={{ name: 'manual-1', server: PRIVATE_SERVER }} />);
+    expect(screen.getByText('Private cluster')).toBeInTheDocument();
+  });
+
+  test('shows and hides the marker when the settings store changes, without reload', () => {
+    render(<StatusCell cluster={{ name: 'aks-1', server: PUBLIC_SERVER }} />);
+    expect(screen.queryByText('Private cluster')).not.toBeInTheDocument();
+
+    act(() => setPrivateApiServerFact('aks-1', true));
+    expect(screen.getByText('Private cluster')).toBeInTheDocument();
+
+    act(() => setPrivateApiServerFact('aks-1', false));
+    expect(screen.queryByText('Private cluster')).not.toBeInTheDocument();
+  });
+});

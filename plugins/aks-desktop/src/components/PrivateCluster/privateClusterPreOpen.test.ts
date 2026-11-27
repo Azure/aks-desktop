@@ -1,0 +1,127 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the Apache 2.0.
+
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+const mockProbe = vi.hoisted(() => vi.fn());
+const mockGetManagedClusterDetails = vi.hoisted(() => vi.fn());
+
+vi.mock('../../utils/kubernetes/apiServerReachability', () => ({
+  probeApiServer: mockProbe,
+}));
+vi.mock('../../utils/azure/az-managed-clusters', () => ({
+  getManagedClusterDetails: mockGetManagedClusterDetails,
+}));
+
+import { clearPrivateAccessCache } from '../../utils/azure/aksPrivateAccess';
+import { getClusterSettings, setClusterSettings } from '../../utils/shared/clusterSettings';
+import { privateClusterPreOpenHook } from './privateClusterPreOpen';
+
+const PUBLIC_SERVER = 'https://aks-1-dns-abc123.hcp.eastus.azmk8s.io:443';
+const PRIVATE_SERVER = 'https://aks-1-dns-abc123.4f1c.privatelink.eastus.azmk8s.io:443';
+const SCOPE = { subscriptionId: 'sub-1', resourceGroup: 'rg-1' };
+const MESSAGE =
+  "“aks-1” has a private API server, so AKS desktop can't reach it from this network. " +
+  'Connect from a network that can reach it.';
+
+/** Opens `aks-1` (or `cluster`) through the hook with the given kubeconfig server. */
+const open = (server: string, cluster = 'aks-1') =>
+  privateClusterPreOpenHook({ cluster, clusterConf: { server } });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  clearPrivateAccessCache();
+  mockProbe.mockResolvedValue('unreachable');
+});
+
+afterEach(() => {
+  localStorage.clear();
+});
+
+describe('privateClusterPreOpenHook', () => {
+  test('shows the private message when a known private cluster is unreachable', async () => {
+    setClusterSettings('aks-1', { privateApiServer: true, azureRegistration: SCOPE });
+
+    await expect(open(PUBLIC_SERVER)).rejects.toThrow(MESSAGE);
+    expect(mockProbe).toHaveBeenCalledWith('aks-1', undefined);
+    expect(mockGetManagedClusterDetails).not.toHaveBeenCalled();
+  });
+
+  test('shows the private message for an unreachable privatelink cluster added by hand', async () => {
+    await expect(open(PRIVATE_SERVER)).rejects.toThrow(MESSAGE);
+  });
+
+  test('confirms an unknown registered cluster through ARM and stores the fact', async () => {
+    setClusterSettings('aks-1', { azureRegistration: SCOPE });
+    mockGetManagedClusterDetails.mockResolvedValue({
+      properties: { apiServerAccessProfile: { enablePrivateCluster: true } },
+    });
+
+    await expect(open(PUBLIC_SERVER)).rejects.toThrow(MESSAGE);
+    expect(getClusterSettings('aks-1')).toEqual({
+      azureRegistration: SCOPE,
+      privateApiServer: true,
+    });
+  });
+
+  test('stores a public ARM answer and leaves the error to Headlamp', async () => {
+    setClusterSettings('aks-1', { azureRegistration: SCOPE });
+    mockGetManagedClusterDetails.mockResolvedValue({
+      properties: { apiServerAccessProfile: null },
+    });
+
+    await expect(open(PUBLIC_SERVER)).resolves.toBeUndefined();
+    expect(getClusterSettings('aks-1').privateApiServer).toBe(false);
+  });
+
+  test('keeps Headlamp errors for auth and other API failures', async () => {
+    setClusterSettings('aks-1', { privateApiServer: true });
+    mockProbe.mockResolvedValue('error');
+
+    await expect(open(PRIVATE_SERVER)).resolves.toBeUndefined();
+  });
+
+  test('opens a reachable private cluster without an Azure read', async () => {
+    setClusterSettings('aks-1', { azureRegistration: SCOPE });
+    mockProbe.mockResolvedValue('reachable');
+
+    await expect(open(PRIVATE_SERVER)).resolves.toBeUndefined();
+    expect(mockGetManagedClusterDetails).not.toHaveBeenCalled();
+    expect(getClusterSettings('aks-1').privateApiServer).toBeUndefined();
+  });
+
+  test.each([
+    ['confirmed public', 'aks-1', PRIVATE_SERVER, { privateApiServer: false }],
+    ['unregistered public', 'kind-1', PUBLIC_SERVER, undefined],
+    ['AKS Hybrid & Edge', 'arc-1', PRIVATE_SERVER, { clusterType: 'aksarc' as const, ...SCOPE }],
+  ])('leaves a %s cluster untouched', async (_label, cluster, server, settings) => {
+    if (settings) {
+      setClusterSettings(cluster, settings);
+    }
+
+    await expect(open(server, cluster)).resolves.toBeUndefined();
+    expect(mockProbe).not.toHaveBeenCalled();
+    expect(mockGetManagedClusterDetails).not.toHaveBeenCalled();
+  });
+
+  test('does nothing without a cluster', async () => {
+    await expect(
+      privateClusterPreOpenHook({ cluster: '', clusterConf: {} })
+    ).resolves.toBeUndefined();
+    expect(mockProbe).not.toHaveBeenCalled();
+  });
+
+  test('passes cancellation to the reachability check', async () => {
+    setClusterSettings('aks-1', { privateApiServer: true });
+    const signal = new AbortController().signal;
+
+    await expect(
+      privateClusterPreOpenHook({
+        cluster: 'aks-1',
+        clusterConf: { server: PRIVATE_SERVER },
+        signal,
+      })
+    ).rejects.toThrow(MESSAGE);
+    expect(mockProbe).toHaveBeenCalledWith('aks-1', signal);
+  });
+});
