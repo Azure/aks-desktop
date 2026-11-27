@@ -42,6 +42,7 @@ describe('isPrivateApiServerHost', () => {
     ['https://api.privatelink.example.com', false],
     ['https://aks-1.privatelink.usgovvirginia.cx.aks.containerservice.azure.us', true],
     ['https://aks-1.privatelink.chinaeast2.cx.prod.service.azk8s.cn', true],
+    ['https://aks-1.privatelink.eastus.azmk8s.io.:443', true],
     [PRIVATE_SERVER, true],
     ['https://aks-1.sub.privatelink.westeurope.azmk8s.io', true],
     ['https://AKS-1.PrivateLink.eastus.azmk8s.io', true],
