@@ -49,10 +49,33 @@ export async function privateClusterPreOpenHook({
   }
 
   const access = await resolvePrivateAccess({ clusterName: cluster, server, signal });
+  let isPrivate = access.isPrivate;
   if (access.source === 'arm') {
-    setPrivateApiServerFact(cluster, access.isPrivate);
+    // Settings may have changed while ARM answered (for example a re-registration).
+    // A newer stored fact wins, and an answer for another Azure scope is dropped.
+    const current = getClusterSettings(cluster);
+    if (typeof current.privateApiServer === 'boolean') {
+      isPrivate = current.privateApiServer;
+    } else if (!sameScope(current.azureRegistration, access.scope)) {
+      return;
+    } else {
+      setPrivateApiServerFact(cluster, isPrivate);
+    }
   }
-  if (access.isPrivate) {
+  if (isPrivate) {
     throw new Error(privateClusterUnreachableMessage(cluster));
   }
+}
+
+/** Whether two Azure scopes name the same subscription and resource group. */
+function sameScope(
+  a: { subscriptionId?: string; resourceGroup?: string } | undefined,
+  b: { subscriptionId?: string; resourceGroup?: string } | undefined
+): boolean {
+  return (
+    !!a &&
+    !!b &&
+    a.subscriptionId?.toLowerCase() === b.subscriptionId?.toLowerCase() &&
+    a.resourceGroup?.toLowerCase() === b.resourceGroup?.toLowerCase()
+  );
 }

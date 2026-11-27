@@ -7,10 +7,11 @@ import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 const PROBE_TIMEOUT_MS = 5_000;
 
 /**
- * Status codes Headlamp's proxy returns when it can't reach the API server.
- * Anything else came from the API server (or Headlamp) and keeps its own error.
+ * Status codes for a request that never reached the API server: Headlamp's proxy
+ * answers 502 when it can't connect, and a gateway may answer 504. A 503 can come
+ * from a live API server, so it keeps its own error like any other status.
  */
-const UNREACHABLE_STATUSES = new Set([502, 503, 504]);
+const UNREACHABLE_STATUSES = new Set([502, 504]);
 
 /**
  * Result of {@link probeApiServer}: `unreachable` is a network failure or a

@@ -26,7 +26,7 @@ const armCluster = (enablePrivateCluster?: boolean | null) => ({
 });
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  mockGetManagedClusterDetails.mockReset();
   clearPrivateAccessCache();
 });
 
@@ -39,6 +39,9 @@ describe('isPrivateApiServerHost', () => {
     [PUBLIC_SERVER, false],
     ['https://10.0.0.4:443', false],
     ['https://privatelinkish.example.com', false],
+    ['https://api.privatelink.example.com', false],
+    ['https://aks-1.privatelink.usgovvirginia.cx.aks.containerservice.azure.us', true],
+    ['https://aks-1.privatelink.chinaeast2.cx.prod.service.azk8s.cn', true],
     [PRIVATE_SERVER, true],
     ['https://aks-1.sub.privatelink.westeurope.azmk8s.io', true],
     ['https://AKS-1.PrivateLink.eastus.azmk8s.io', true],
@@ -80,7 +83,7 @@ describe('resolvePrivateAccess', () => {
 
     await expect(
       resolvePrivateAccess({ clusterName: 'aks-1', server: PUBLIC_SERVER, signal })
-    ).resolves.toEqual({ isPrivate: true, source: 'arm' });
+    ).resolves.toMatchObject({ isPrivate: true, source: 'arm', scope: expect.any(Object) });
     expect(mockGetManagedClusterDetails).toHaveBeenCalledWith(
       expect.objectContaining({
         subscriptionId: 'sub-1',
@@ -91,13 +94,42 @@ describe('resolvePrivateAccess', () => {
     );
   });
 
-  test.each([false, null, undefined])('ARM enablePrivateCluster %s is public', async value => {
+  test('ARM enablePrivateCluster false is public', async () => {
     setClusterSettings('aks-1', { azureRegistration: SCOPE });
-    mockGetManagedClusterDetails.mockResolvedValue(armCluster(value));
+    mockGetManagedClusterDetails.mockResolvedValue(armCluster(false));
 
     await expect(
       resolvePrivateAccess({ clusterName: 'aks-1', server: PUBLIC_SERVER })
-    ).resolves.toEqual({ isPrivate: false, source: 'arm' });
+    ).resolves.toMatchObject({ isPrivate: false, source: 'arm', scope: expect.any(Object) });
+  });
+
+  test.each([null, undefined])(
+    'ARM enablePrivateCluster %s stays unknown and is not cached',
+    async value => {
+      setClusterSettings('aks-1', { azureRegistration: SCOPE });
+      mockGetManagedClusterDetails.mockResolvedValue(armCluster(value));
+
+      await expect(
+        resolvePrivateAccess({ clusterName: 'aks-1', server: PUBLIC_SERVER })
+      ).resolves.toEqual({ isPrivate: undefined, source: 'unknown' });
+      await resolvePrivateAccess({ clusterName: 'aks-1', server: PUBLIC_SERVER });
+      expect(mockGetManagedClusterDetails).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  test('does not reuse a cached answer after the cluster is registered from another scope', async () => {
+    setClusterSettings('aks-1', { azureRegistration: SCOPE });
+    mockGetManagedClusterDetails.mockResolvedValueOnce(armCluster(true));
+    await resolvePrivateAccess({ clusterName: 'aks-1', server: PUBLIC_SERVER });
+
+    setClusterSettings('aks-1', {
+      azureRegistration: { subscriptionId: 'sub-2', resourceGroup: 'rg-2' },
+    });
+    mockGetManagedClusterDetails.mockResolvedValueOnce(armCluster(false));
+    await expect(
+      resolvePrivateAccess({ clusterName: 'aks-1', server: PUBLIC_SERVER })
+    ).resolves.toMatchObject({ isPrivate: false, source: 'arm', scope: expect.any(Object) });
+    expect(mockGetManagedClusterDetails).toHaveBeenCalledTimes(2);
   });
 
   test('caches the ARM answer for the session', async () => {
@@ -107,7 +139,7 @@ describe('resolvePrivateAccess', () => {
     await resolvePrivateAccess({ clusterName: 'aks-1', server: PUBLIC_SERVER });
     await expect(
       resolvePrivateAccess({ clusterName: 'AKS-1', server: PUBLIC_SERVER })
-    ).resolves.toEqual({ isPrivate: true, source: 'arm' });
+    ).resolves.toMatchObject({ isPrivate: true, source: 'arm', scope: expect.any(Object) });
     expect(mockGetManagedClusterDetails).toHaveBeenCalledTimes(1);
   });
 

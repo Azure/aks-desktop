@@ -13,10 +13,15 @@ export interface PrivateAccess {
   isPrivate: boolean | undefined;
   /** Where the answer came from; only `arm` answers are worth storing. */
   source: PrivateAccessSource;
+  /** For `arm` answers: the registered Azure scope that was read. */
+  scope?: { subscriptionId: string; resourceGroup: string };
 }
 
-/** ARM answers for this session, by lower-cased cluster name. */
+/** ARM answers for this session, by lower-cased Azure resource path. */
 const armAnswers = new Map<string, boolean>();
+
+/** Hosts AKS uses for private API servers in the public, US Government and China clouds. */
+const AKS_PRIVATE_DNS_SUFFIXES = ['.azmk8s.io', '.containerservice.azure.us', '.azk8s.cn'];
 
 /** Forgets the ARM answers cached for this session. */
 export function clearPrivateAccessCache(): void {
@@ -26,18 +31,22 @@ export function clearPrivateAccessCache(): void {
 /**
  * Whether a kubeconfig server URL points at an AKS private endpoint. AKS gives
  * private clusters a `privatelink` DNS zone (`<name>.<id>.privatelink.<region>.azmk8s.io`,
- * or a custom `<subzone>.privatelink.<region>.azmk8s.io`), so a `privatelink` label
- * is private. Private clusters that keep a public FQDN need ARM to tell.
+ * or a custom `<subzone>.privatelink.<region>.azmk8s.io`, with other suffixes in
+ * sovereign clouds). Private clusters that keep a public FQDN need ARM to tell.
  *
  * @param server - The kubeconfig server URL.
- * @returns `true` when the host has a `privatelink` label.
+ * @returns `true` for an AKS host with a `privatelink` label.
  */
 export function isPrivateApiServerHost(server: unknown): boolean {
   if (typeof server !== 'string' || !server) {
     return false;
   }
   try {
-    return new URL(server).hostname.toLowerCase().split('.').includes('privatelink');
+    const host = new URL(server).hostname.toLowerCase();
+    return (
+      host.split('.').includes('privatelink') &&
+      AKS_PRIVATE_DNS_SUFFIXES.some(suffix => host.endsWith(suffix))
+    );
   } catch {
     return false;
   }
@@ -82,10 +91,10 @@ export async function resolvePrivateAccess({
   if (!scope?.subscriptionId || !scope.resourceGroup) {
     return unknown;
   }
-  const cacheKey = clusterName.toLowerCase();
+  const cacheKey = [scope.subscriptionId, scope.resourceGroup, clusterName].join('/').toLowerCase();
   const cached = armAnswers.get(cacheKey);
   if (cached !== undefined) {
-    return { isPrivate: cached, source: 'arm' };
+    return { isPrivate: cached, source: 'arm', scope };
   }
   try {
     const details = await getManagedClusterDetails({
@@ -94,9 +103,13 @@ export async function resolvePrivateAccess({
       clusterName,
       signal,
     });
-    const isPrivate = details.properties.apiServerAccessProfile?.enablePrivateCluster === true;
+    const isPrivate = details.properties.apiServerAccessProfile?.enablePrivateCluster;
+    if (typeof isPrivate !== 'boolean') {
+      // Only an explicit answer is cached or stored.
+      return unknown;
+    }
     armAnswers.set(cacheKey, isPrivate);
-    return { isPrivate, source: 'arm' };
+    return { isPrivate, source: 'arm', scope };
   } catch (error) {
     signal?.throwIfAborted();
     console.warn('[AKS] Could not read the cluster API server access profile:', error);

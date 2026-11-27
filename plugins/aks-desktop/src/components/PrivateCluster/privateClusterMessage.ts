@@ -34,8 +34,14 @@ export function setPrivateClusterTranslator(t: Translate | undefined): void {
  */
 export function privateClusterUnreachableMessage(cluster: string): string {
   const t = translate;
-  return t(
+  // Repeated in the t() call below so the i18n parser can extract it.
+  const key =
+    "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.";
+  const message = t(
     "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.",
     { cluster }
   );
+  // While translations load, or if they failed, the translator can return an
+  // empty string or the raw key; show English then.
+  return message && !message.includes('{{cluster}}') ? message : interpolate(key, { cluster });
 }

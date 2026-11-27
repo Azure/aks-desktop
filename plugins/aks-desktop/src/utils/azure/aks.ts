@@ -32,6 +32,8 @@ export interface AKSCluster {
   connectivityStatus?: string;
   /** Whether the API server is private; `undefined` when discovery did not say. */
   isPrivate?: boolean;
+  /** Private API server FQDN, when discovery returned one. */
+  privateFqdn?: string;
 }
 
 /** Tail promise used to serialize native kubeconfig updates. */
@@ -242,6 +244,7 @@ export async function getAKSClusters(subscriptionId: string): Promise<{
         clusterType: (cluster.clusterType as ClusterType) || 'aks',
         connectivityStatus: cluster.connectivityStatus,
         isPrivate: typeof cluster.isPrivate === 'boolean' ? cluster.isPrivate : undefined,
+        privateFqdn: cluster.privateFqdn || undefined,
       })),
     };
   } catch (error) {
