@@ -33,15 +33,18 @@ describe('probeApiServer', () => {
     );
   });
 
-  test.each([502, 503, 504])('unreachable when the proxy answers %s', async status => {
+  test.each([502, 504])('unreachable when the proxy answers %s', async status => {
     mockClusterRequest.mockRejectedValue(statusError(status));
     await expect(probeApiServer('aks-1')).resolves.toBe('unreachable');
   });
 
-  test.each([401, 403, 404, 500])('a %s is an API error, not a network failure', async status => {
-    mockClusterRequest.mockRejectedValue(statusError(status));
-    await expect(probeApiServer('aks-1')).resolves.toBe('error');
-  });
+  test.each([401, 403, 404, 500, 503])(
+    'a %s is an API error, not a network failure',
+    async status => {
+      mockClusterRequest.mockRejectedValue(statusError(status));
+      await expect(probeApiServer('aks-1')).resolves.toBe('error');
+    }
+  );
 
   test('an error without a status is not treated as unreachable', async () => {
     mockClusterRequest.mockRejectedValue(new TypeError('Failed to fetch'));

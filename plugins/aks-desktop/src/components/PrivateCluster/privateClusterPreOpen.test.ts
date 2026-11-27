@@ -67,11 +67,45 @@ describe('privateClusterPreOpenHook', () => {
   test('stores a public ARM answer and leaves the error to Headlamp', async () => {
     setClusterSettings('aks-1', { azureRegistration: SCOPE });
     mockGetManagedClusterDetails.mockResolvedValue({
-      properties: { apiServerAccessProfile: null },
+      properties: { apiServerAccessProfile: { enablePrivateCluster: false } },
     });
 
     await expect(open(PUBLIC_SERVER)).resolves.toBeUndefined();
     expect(getClusterSettings('aks-1').privateApiServer).toBe(false);
+  });
+
+  test('stores nothing when ARM does not say', async () => {
+    setClusterSettings('aks-1', { azureRegistration: SCOPE });
+    mockGetManagedClusterDetails.mockResolvedValue({
+      properties: { apiServerAccessProfile: null },
+    });
+
+    await expect(open(PUBLIC_SERVER)).resolves.toBeUndefined();
+    expect(getClusterSettings('aks-1').privateApiServer).toBeUndefined();
+  });
+
+  test('a fact stored while ARM was answering wins over the late ARM answer', async () => {
+    setClusterSettings('aks-1', { azureRegistration: SCOPE });
+    mockGetManagedClusterDetails.mockImplementation(async () => {
+      // Re-registration finished while the ARM read was in flight.
+      setClusterSettings('aks-1', { azureRegistration: SCOPE, privateApiServer: false });
+      return { properties: { apiServerAccessProfile: { enablePrivateCluster: true } } };
+    });
+
+    await expect(open(PUBLIC_SERVER)).resolves.toBeUndefined();
+    expect(getClusterSettings('aks-1').privateApiServer).toBe(false);
+  });
+
+  test('a late ARM answer is not stored after the cluster moved to another scope', async () => {
+    setClusterSettings('aks-1', { azureRegistration: SCOPE });
+    const otherScope = { subscriptionId: 'sub-2', resourceGroup: 'rg-2' };
+    mockGetManagedClusterDetails.mockImplementation(async () => {
+      setClusterSettings('aks-1', { azureRegistration: otherScope });
+      return { properties: { apiServerAccessProfile: { enablePrivateCluster: true } } };
+    });
+
+    await expect(open(PUBLIC_SERVER)).resolves.toBeUndefined();
+    expect(getClusterSettings('aks-1')).toEqual({ azureRegistration: otherScope });
   });
 
   test('keeps Headlamp errors for auth and other API failures', async () => {

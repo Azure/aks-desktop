@@ -307,6 +307,11 @@ describe('Azure AKS utilities', () => {
     const result = await getAKSClusters('sub-1');
 
     expect(result.clusters?.map(cluster => cluster.isPrivate)).toEqual([true, false, undefined]);
+    expect(result.clusters?.map(cluster => cluster.privateFqdn)).toEqual([
+      'p.privatelink.x',
+      undefined,
+      undefined,
+    ]);
   });
 
   test.each([

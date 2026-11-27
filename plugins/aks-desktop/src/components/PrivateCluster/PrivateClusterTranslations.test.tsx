@@ -6,14 +6,18 @@ import { cleanup, render } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
+const mockT = vi.hoisted(() =>
+  vi.fn(
+    (key: string, options?: Record<string, string>) =>
+      `[fr] ${key.replace('{{cluster}}', options?.cluster ?? '')}`
+  )
+);
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
-  useTranslation: () => ({
-    t: (key: string, options?: Record<string, string>) =>
-      `[fr] ${key.replace('{{cluster}}', options?.cluster ?? '')}`,
-  }),
+  useTranslation: () => ({ t: mockT }),
 }));
 
 import { privateClusterUnreachableMessage } from './privateClusterMessage';
+import { setPrivateClusterTranslator } from './privateClusterMessage';
 import PrivateClusterTranslations from './PrivateClusterTranslations';
 
 const ENGLISH =
@@ -34,5 +38,14 @@ describe('privateClusterUnreachableMessage', () => {
 
     unmount();
     expect(privateClusterUnreachableMessage('aks-1')).toBe(ENGLISH);
+  });
+
+  test.each([
+    ['an empty string while translations load', () => ''],
+    ['the raw key when translations failed', (key: string) => key],
+  ])('falls back to English when the translator returns %s', (_label, t) => {
+    setPrivateClusterTranslator(t);
+    expect(privateClusterUnreachableMessage('aks-1')).toBe(ENGLISH);
+    setPrivateClusterTranslator(undefined);
   });
 });
