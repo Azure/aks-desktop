@@ -42,7 +42,7 @@ export function isPrivateApiServerHost(server: unknown): boolean {
     return false;
   }
   try {
-    const host = new URL(server).hostname.toLowerCase();
+    const host = new URL(server).hostname.toLowerCase().replace(/\.$/, '');
     return (
       host.split('.').includes('privatelink') &&
       AKS_PRIVATE_DNS_SUFFIXES.some(suffix => host.endsWith(suffix))
