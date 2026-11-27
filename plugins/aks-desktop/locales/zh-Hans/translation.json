@@ -685,6 +685,8 @@
   "Telemetry": "",
   "AKS Desktop sends pseudonymous usage data (feature usage, app version, OS, error classes) to help us improve the product. A random pseudonymous installation identifier stored on this device is included so sessions from the same installation can be counted. No cluster names, namespaces, resource names, error messages, or stack traces are ever sent.": "",
   "Send pseudonymous usage data": "",
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "",
+  "Private cluster": "",
   "Loading scaling metrics from Prometheus": "正在从 Prometheus 加载缩放指标",
   "Scaling Chart Unavailable": "缩放图表不可用",
   "No scaling data available": "无缩放数据可用",

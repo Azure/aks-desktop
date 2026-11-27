@@ -906,5 +906,7 @@
   "You can collapse this panel. Progress is saved and will resume when you return.": "Du kan fälla ihop den här panelen. Förloppet sparas och återupptas när du kommer tillbaka.",
   "You need to be logged in to Azure to register AKS clusters.": "Du måste vara inloggad i Azure för att registrera AKS-kluster.",
   "Your AKS project \"{{projectName}}\" has been created and is ready to use.": "Ditt AKS-projekt {{projectName}} har skapats och är redo att användas.",
-  "Your project \"{{projectName}}\" is ready to use.": "Projektet \"{{projectName}}\" är klart att använda."
+  "Your project \"{{projectName}}\" is ready to use.": "Projektet \"{{projectName}}\" är klart att använda.",
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "",
+  "Private cluster": ""
 }
