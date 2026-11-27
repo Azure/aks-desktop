@@ -45,6 +45,8 @@ export interface AKSCluster {
   clusterType?: 'aks' | 'aksarc';
   /** For AKS Hybrid & Edge clusters: Arc agent status (`'Connected'` when online). */
   connectivityStatus?: string;
+  /** Whether the API server is private; `undefined` when discovery did not say. */
+  isPrivate?: boolean;
 }
 
 /** User-visible state of background Azure subscription discovery. */

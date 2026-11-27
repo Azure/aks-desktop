@@ -194,6 +194,28 @@ describe('getClustersViaGraph', () => {
     ]);
   });
 
+  test('carries the private API server flag and FQDN; absent stays unknown', async () => {
+    mocks.azRequest.mockResolvedValue(
+      page([
+        { id: '/c/p', name: 'p', isPrivate: true, privateFqdn: 'p.privatelink.eastus.azmk8s.io' },
+        { id: '/c/no-fqdn', name: 'no-fqdn', isPrivate: true, privateFqdn: '' },
+        { id: '/c/public', name: 'public', isPrivate: false, privateFqdn: '' },
+        { id: '/c/unknown', name: 'unknown' },
+      ])
+    );
+
+    const clusters = await getClustersViaGraph(SUBSCRIPTION_ID);
+
+    expect(clusters.map(({ isPrivate, privateFqdn }) => ({ isPrivate, privateFqdn }))).toEqual([
+      { isPrivate: true, privateFqdn: 'p.privatelink.eastus.azmk8s.io' },
+      { isPrivate: true, privateFqdn: undefined },
+      { isPrivate: false, privateFqdn: undefined },
+      { isPrivate: undefined, privateFqdn: undefined },
+    ]);
+    expect(queryOf()).toContain('properties.apiServerAccessProfile.enablePrivateCluster');
+    expect(queryOf()).toContain('properties.privateFQDN');
+  });
+
   test('scopes to the subscription and keeps id so results can be paged', async () => {
     mocks.azRequest.mockResolvedValue(page([]));
     await getClustersViaGraph(SUBSCRIPTION_ID, true);

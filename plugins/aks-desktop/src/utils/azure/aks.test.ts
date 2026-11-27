@@ -297,6 +297,57 @@ describe('Azure AKS utilities', () => {
     });
   });
 
+  test('carries the private API server flag through the cluster list', async () => {
+    mocks.getClusters.mockResolvedValue([
+      { name: 'private', resourceGroup: 'rg', isPrivate: true, privateFqdn: 'p.privatelink.x' },
+      { name: 'public', resourceGroup: 'rg', isPrivate: false },
+      { name: 'unknown', resourceGroup: 'rg' },
+    ]);
+
+    const result = await getAKSClusters('sub-1');
+
+    expect(result.clusters?.map(cluster => cluster.isPrivate)).toEqual([true, false, undefined]);
+  });
+
+  test.each([
+    ['private', true, {}, true],
+    ['public clears a stale fact', false, { privateApiServer: true }, false],
+    ['unknown keeps the stored fact', undefined, { privateApiServer: true }, true],
+    ['unknown stores nothing', undefined, {}, undefined],
+  ])(
+    'persists the private API server fact on registration: %s',
+    async (_label, isPrivate, existing, stored) => {
+      desktopRegisterAKSCluster.mockResolvedValue(successResult);
+      mocks.getClusterSettings.mockReturnValue({ allowedNamespaces: ['keep'], ...existing });
+
+      await registerAKSCluster('sub-1', 'rg-1', 'private-1', undefined, false, isPrivate);
+
+      const saved = mocks.setClusterSettings.mock.calls.at(-1)?.[1];
+      expect(saved).toMatchObject({
+        allowedNamespaces: ['keep'],
+        azureRegistration: { subscriptionId: 'sub-1', resourceGroup: 'rg-1' },
+      });
+      expect(saved.privateApiServer).toBe(stored);
+    }
+  );
+
+  test('persists the private API server fact when re-registering an active cluster', async () => {
+    desktopRegisterAKSCluster.mockResolvedValue(successResult);
+    mocks.getClusterSettings.mockReturnValue({
+      azureRegistration: { subscriptionId: 'sub-1', resourceGroup: 'rg-1' },
+    });
+
+    await expect(
+      registerAKSCluster('sub-1', 'rg-1', 'private-2', undefined, true, true)
+    ).resolves.toMatchObject({ success: true });
+
+    expect(desktopRegisterAKSCluster).not.toHaveBeenCalled();
+    expect(mocks.setClusterSettings).toHaveBeenCalledWith('private-2', {
+      azureRegistration: { subscriptionId: 'sub-1', resourceGroup: 'rg-1' },
+      privateApiServer: true,
+    });
+  });
+
   test('drops stale Arc metadata when persisting a managed registration', async () => {
     desktopRegisterAKSCluster.mockResolvedValue(successResult);
     mocks.getClusterSettings.mockReturnValue({
