@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   command: vi.fn(),
@@ -17,6 +17,8 @@ vi.mock('./az-token', async importOriginal => ({
   getSubscriptionCredential: mocks.subscriptionCredential,
 }));
 
+import { resetPendingNamespaceWrites } from './az-managed-namespace-queue';
+import type { ManagedNamespaceResource } from './az-managed-namespace-update';
 import { getManagedNamespaceDetails, updateManagedNamespace } from './az-namespaces';
 
 const scope = {
@@ -69,6 +71,7 @@ function successfulPut(status = 200) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetPendingNamespaceWrites();
   window.dispatchEvent(new CustomEvent('azure-auth-update'));
   mocks.subscriptionCredential.mockReset().mockReturnValue({ getToken: mocks.token });
   mocks.command.mockReset().mockImplementation(async (_command, args) => ({
@@ -346,6 +349,56 @@ describe('managed namespace REST update', () => {
       expect(mocks.fetch).toHaveBeenCalledTimes(2);
     }
   );
+
+  test('re-reads and retries a PUT rejected while the parent AKS cluster is updating', async () => {
+    const refreshed = resource();
+    refreshed.eTag = '"version-2"';
+    refreshed.tags = { team: 'updated-concurrently' };
+    refreshed.properties.labels = { existing: 'keep', replace: 'updated-concurrently' };
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(
+        json(400, {
+          error: {
+            code: 'BadRequest',
+            message:
+              'The managed cluster cluster is in Updating state, please wait for it to succeed.',
+          },
+        })
+      )
+      .mockResolvedValueOnce(json(200, refreshed, { etag: '"version-2"' }))
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(json(200, resource()));
+
+    const result = updateManagedNamespace({ ...scope, cpuRequest: 250 });
+    await vi.runAllTimersAsync();
+    await result;
+
+    expect(mocks.fetch).toHaveBeenCalledTimes(5);
+    expect(request(1).headers).toMatchObject({ 'If-Match': '"version-1"' });
+    expect(request(3).headers).toMatchObject({ 'If-Match': '"version-2"' });
+    expect(JSON.parse(request(3).body as string)).toMatchObject({
+      tags: { team: 'updated-concurrently' },
+      properties: {
+        labels: { existing: 'keep', replace: 'updated-concurrently' },
+        defaultResourceQuota: { cpuRequest: '250m' },
+      },
+    });
+  });
+
+  test('does not retry a different PUT BadRequest', async () => {
+    mocks.fetch
+      .mockResolvedValueOnce(json(200, resource()))
+      .mockResolvedValueOnce(
+        json(400, { error: { code: 'BadRequest', message: 'Invalid namespace quota' } })
+      );
+
+    await expect(updateManagedNamespace(scope)).rejects.toMatchObject({
+      status: 400,
+      code: 'BadRequest',
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
 
   test.each([
     undefined,
@@ -1432,5 +1485,859 @@ describe('managed namespace REST update', () => {
       expect(args).toContain('--subscription');
       expect(args).toContain(resolvedSub);
     }
+  });
+
+  test('preserves the parent cluster Updating error when the internal deadline stops retry waits', async () => {
+    const updatingResponse = () =>
+      json(400, {
+        error: {
+          code: 'BadRequest',
+          message:
+            'The managed cluster cluster is in Updating state, please wait for it to succeed.',
+        },
+      });
+    mocks.fetch.mockImplementation(async (_url, init) =>
+      init?.method === 'PUT' ? updatingResponse() : json(200, resource())
+    );
+
+    const result = updateManagedNamespace({ ...scope, timeoutMs: 2_500 }).catch(error => error);
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toMatchObject({
+      code: 'BadRequest',
+      message: expect.stringContaining('is in Updating state'),
+    });
+  });
+
+  test('preserves the timeout error when a retried PUT hits the deadline after an Updating rejection', async () => {
+    let putCalls = 0;
+    mocks.fetch.mockImplementation(async (_url, init) => {
+      if (init?.method !== 'PUT') return json(200, resource());
+      putCalls += 1;
+      if (putCalls === 1) {
+        return json(400, {
+          error: {
+            code: 'BadRequest',
+            message:
+              'The managed cluster cluster is in Updating state, please wait for it to succeed.',
+          },
+        });
+      }
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    });
+
+    const result = updateManagedNamespace({ ...scope, timeoutMs: 2_500 }).catch(error => error);
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toMatchObject({
+      message: 'Managed namespace update timed out after 2500 ms',
+    });
+    expect(putCalls).toBe(2);
+  });
+
+  test('propagates caller cancellation during a parent cluster Updating retry wait', async () => {
+    const controller = new AbortController();
+    mocks.fetch.mockResolvedValueOnce(json(200, resource())).mockResolvedValueOnce(
+      json(400, {
+        error: {
+          code: 'BadRequest',
+          message:
+            'The managed cluster cluster is in Updating state, please wait for it to succeed.',
+        },
+      })
+    );
+
+    const result = updateManagedNamespace({ ...scope, signal: controller.signal }).catch(
+      error => error
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort(new Error('caller cancelled'));
+    await expect(result).resolves.toMatchObject({ message: 'caller cancelled' });
+  });
+
+  test('serializes concurrent updates for the same namespace so both changes are preserved', async () => {
+    let serverState = resource();
+    let releaseFirstPoll!: (value: Response) => void;
+    let pollCalls = 0;
+    mocks.fetch.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/operations/op-1')) {
+        pollCalls += 1;
+        return new Promise(resolve => {
+          releaseFirstPoll = resolve;
+        });
+      }
+      if (init?.method === 'PUT') {
+        const payload = JSON.parse(String(init.body));
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        if (pollCalls === 0) {
+          return json(202, undefined, {
+            'azure-asyncoperation': '/operations/op-1',
+            'retry-after': '1',
+          });
+        }
+        return json(200, serverState);
+      }
+      return json(200, serverState);
+    });
+
+    const first = updateManagedNamespace({ ...scope, cpuRequest: 250 });
+    const second = updateManagedNamespace({ ...scope, labels: { added: 'second' } });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pollCalls).toBe(1);
+    // Second update must not have issued any PUT while the active one is still polling
+    expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+
+    releaseFirstPoll(json(200, { status: 'Succeeded' }));
+    await vi.runAllTimersAsync();
+    await Promise.all([first, second]);
+    expect(serverState.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '250m' });
+    expect(serverState.properties.labels).toMatchObject({ existing: 'keep', added: 'second' });
+  });
+
+  test('waits for a pending noWait update to complete before starting a subsequent update on the same namespace', async () => {
+    let serverState = resource();
+    let opStatus = 'InProgress';
+    let putCount = 0;
+    mocks.fetch.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/operations/nowait-op')) {
+        const current = opStatus;
+        opStatus = 'Succeeded';
+        if (current === 'Succeeded') {
+          serverState = {
+            ...serverState,
+            properties: {
+              ...serverState.properties,
+              defaultResourceQuota: {
+                ...serverState.properties.defaultResourceQuota,
+                cpuRequest: '300m',
+              },
+              provisioningState: 'Succeeded',
+            },
+          };
+        }
+        return json(200, { status: current }, { 'retry-after': '1' });
+      }
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const payload = JSON.parse(String(init.body));
+        if (putCount === 1) {
+          return json(
+            202,
+            { properties: { provisioningState: 'Updating' } },
+            { 'azure-asyncoperation': '/operations/nowait-op', 'retry-after': '1' }
+          );
+        }
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        return json(200, serverState);
+      }
+      return json(200, serverState);
+    });
+
+    await updateManagedNamespace({ ...scope, cpuRequest: 300, noWait: true });
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+
+    const second = updateManagedNamespace({ ...scope, egressPolicy: 'DenyAll' });
+    await vi.runAllTimersAsync();
+    const final = (await second) as ReturnType<typeof resource>;
+    expect(final.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '300m' });
+    expect(final.properties.defaultNetworkPolicy).toMatchObject({ egress: 'DenyAll' });
+  });
+
+  test('canceling a queued waiter does not block the active update or subsequent waiters', async () => {
+    let releaseFirstGet!: (value: Response) => void;
+    let getCount = 0;
+    mocks.fetch.mockImplementation(async (_input, init) => {
+      if (init?.method === 'PUT') return json(200, resource());
+      getCount += 1;
+      if (getCount === 1) {
+        return new Promise(resolve => {
+          releaseFirstGet = resolve;
+        });
+      }
+      return json(200, resource());
+    });
+
+    const controller = new AbortController();
+    const first = updateManagedNamespace({ ...scope, cpuRequest: 200 });
+    await vi.waitFor(() => expect(getCount).toBe(1));
+
+    const canceled = updateManagedNamespace({
+      ...scope,
+      cpuRequest: 300,
+      signal: controller.signal,
+    }).catch(error => error);
+    const third = updateManagedNamespace({ ...scope, cpuRequest: 400 });
+
+    controller.abort(new Error('waiter canceled'));
+    await expect(canceled).resolves.toMatchObject({ message: 'waiter canceled' });
+
+    releaseFirstGet(json(200, resource()));
+    await vi.runAllTimersAsync();
+    await expect(first).resolves.toEqual(resource());
+    await expect(third).resolves.toEqual(resource());
+    const putBodies = mocks.fetch.mock.calls
+      .filter(([, init]) => init?.method === 'PUT')
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(putBodies).toHaveLength(2);
+    expect(putBodies.map(b => b.properties.defaultResourceQuota.cpuRequest)).toEqual([
+      '200m',
+      '400m',
+    ]);
+  });
+
+  test('keeps serialization active after the last queued waiter cancels while an earlier update is still running', async () => {
+    let releaseFirstGet!: (value: Response) => void;
+    let getCount = 0;
+    mocks.fetch.mockImplementation(async (_input, init) => {
+      if (init?.method === 'PUT') return json(200, resource());
+      getCount += 1;
+      if (getCount === 1) {
+        return new Promise(resolve => {
+          releaseFirstGet = resolve;
+        });
+      }
+      return json(200, resource());
+    });
+
+    const controller = new AbortController();
+    const first = updateManagedNamespace({ ...scope, cpuRequest: 200 });
+    await vi.waitFor(() => expect(getCount).toBe(1));
+
+    // Only waiter cancels while first is still active
+    const canceled = updateManagedNamespace({
+      ...scope,
+      cpuRequest: 300,
+      signal: controller.signal,
+    }).catch(error => error);
+    controller.abort(new Error('last waiter canceled'));
+    await expect(canceled).resolves.toMatchObject({ message: 'last waiter canceled' });
+
+    // A new update arriving AFTER the canceled waiter rejects must still wait for first
+    const next = updateManagedNamespace({ ...scope, cpuRequest: 500 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getCount).toBe(1);
+
+    releaseFirstGet(json(200, resource()));
+    await vi.runAllTimersAsync();
+    await expect(first).resolves.toEqual(resource());
+    await expect(next).resolves.toEqual(resource());
+    const putBodies = mocks.fetch.mock.calls
+      .filter(([, init]) => init?.method === 'PUT')
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(putBodies.map(b => b.properties.defaultResourceQuota.cpuRequest)).toEqual([
+      '200m',
+      '500m',
+    ]);
+  });
+
+  test('retains pending resource tracking across account changes and polls resource state under the new account', async () => {
+    let serverState = resource();
+    let resourceGetsAfterAuthChange = 0;
+    let putCount = 0;
+    mocks.fetch.mockImplementation(async (_input, init) => {
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const payload = JSON.parse(String(init.body));
+        if (putCount === 1) {
+          serverState = {
+            ...serverState,
+            properties: { ...serverState.properties, provisioningState: 'Updating' },
+          };
+          return json(
+            202,
+            { properties: { provisioningState: 'Updating' } },
+            { 'azure-asyncoperation': '/operations/old-account-op', 'retry-after': '1' }
+          );
+        }
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        return json(200, serverState);
+      }
+      if (putCount === 1) {
+        resourceGetsAfterAuthChange += 1;
+        if (resourceGetsAfterAuthChange >= 2) {
+          serverState = {
+            ...serverState,
+            properties: {
+              ...serverState.properties,
+              defaultResourceQuota: {
+                ...serverState.properties.defaultResourceQuota,
+                cpuRequest: '350m',
+              },
+              provisioningState: 'Succeeded',
+            },
+          };
+        }
+      }
+      return json(200, serverState);
+    });
+
+    await updateManagedNamespace({ ...scope, cpuRequest: 350, noWait: true });
+    // Auth changes before the next update; pending write must downgrade to resource polling
+    window.dispatchEvent(new CustomEvent('azure-account-change'));
+
+    const second = updateManagedNamespace({ ...scope, egressPolicy: 'DenyAll' });
+    await vi.runAllTimersAsync();
+    const final = (await second) as ReturnType<typeof resource>;
+    expect(resourceGetsAfterAuthChange).toBeGreaterThanOrEqual(2);
+    // Must not have polled the old account's operation URL
+    expect(
+      mocks.fetch.mock.calls.some(([u]) => String(u).includes('/operations/old-account-op'))
+    ).toBe(false);
+    expect(final.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '350m' });
+    expect(final.properties.defaultNetworkPolicy).toMatchObject({ egress: 'DenyAll' });
+  });
+
+  test('verifies terminal resource state when a pending noWait record has expired', async () => {
+    let serverState = resource();
+    let postExpiryGets = 0;
+    let putCount = 0;
+    mocks.fetch.mockImplementation(async (_input, init) => {
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const payload = JSON.parse(String(init.body));
+        if (putCount === 1) {
+          serverState = {
+            ...serverState,
+            properties: { ...serverState.properties, provisioningState: 'Updating' },
+          };
+          return json(
+            202,
+            { properties: { provisioningState: 'Updating' } },
+            { 'azure-asyncoperation': '/operations/expired-op', 'retry-after': '1' }
+          );
+        }
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        return json(200, serverState);
+      }
+      if (putCount === 1) {
+        postExpiryGets += 1;
+        if (postExpiryGets >= 2) {
+          serverState = {
+            ...serverState,
+            properties: {
+              ...serverState.properties,
+              defaultResourceQuota: {
+                ...serverState.properties.defaultResourceQuota,
+                cpuRequest: '450m',
+              },
+              provisioningState: 'Succeeded',
+            },
+          };
+        }
+      }
+      return json(200, serverState);
+    });
+
+    await updateManagedNamespace({ ...scope, cpuRequest: 450, noWait: true });
+    // Advance clock past the 10-minute expiry window while ARM is still Updating
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+
+    const second = updateManagedNamespace({ ...scope, ingressPolicy: 'AllowAll' });
+    await vi.runAllTimersAsync();
+    const final = (await second) as ReturnType<typeof resource>;
+    expect(postExpiryGets).toBeGreaterThanOrEqual(2);
+    expect(mocks.fetch.mock.calls.some(([u]) => String(u).includes('/operations/expired-op'))).toBe(
+      false
+    );
+    expect(final.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '450m' });
+    expect(final.properties.defaultNetworkPolicy).toMatchObject({ ingress: 'AllowAll' });
+  });
+
+  test('records a resource-poll fallback when an accepted 202 PUT has an untrusted continuation URL', async () => {
+    let serverState = resource();
+    let getsAfterRejectedContinuation = 0;
+    let putCount = 0;
+    mocks.fetch.mockImplementation(async (_input, init) => {
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const payload = JSON.parse(String(init.body));
+        if (putCount === 1) {
+          serverState = {
+            ...serverState,
+            properties: { ...serverState.properties, provisioningState: 'Updating' },
+          };
+          return json(202, undefined, {
+            'azure-asyncoperation': 'https://untrusted.example/operations/op',
+            'retry-after': '1',
+          });
+        }
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        return json(200, serverState);
+      }
+      if (putCount === 1) {
+        getsAfterRejectedContinuation += 1;
+        if (getsAfterRejectedContinuation >= 2) {
+          serverState = {
+            ...serverState,
+            properties: {
+              ...serverState.properties,
+              defaultResourceQuota: {
+                ...serverState.properties.defaultResourceQuota,
+                cpuRequest: '550m',
+              },
+              provisioningState: 'Succeeded',
+            },
+          };
+        }
+      }
+      return json(200, serverState);
+    });
+
+    await expect(updateManagedNamespace({ ...scope, cpuRequest: 550 })).rejects.toThrow(
+      'untrusted'
+    );
+
+    const second = updateManagedNamespace({ ...scope, egressPolicy: 'DenyAll' });
+    await vi.runAllTimersAsync();
+    const final = (await second) as ReturnType<typeof resource>;
+    expect(getsAfterRejectedContinuation).toBeGreaterThanOrEqual(2);
+    expect(final.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '550m' });
+    expect(final.properties.defaultNetworkPolicy).toMatchObject({ egress: 'DenyAll' });
+  });
+
+  test.each(['connection', 'abort', 'http408'] as const)(
+    'records a resource-poll fallback on uncertain PUT %s failure so the next update waits for ARM',
+    async failureKind => {
+      let serverState = resource();
+      let getsAfterUncertainPut = 0;
+      let putCount = 0;
+      const controller = new AbortController();
+      mocks.fetch.mockImplementation(async (_input, init) => {
+        if (init?.method === 'PUT') {
+          putCount += 1;
+          const payload = JSON.parse(String(init.body));
+          if (putCount === 1) {
+            // ARM accepted the PUT server-side, but response is lost due to network failure, 408, or abort
+            serverState = {
+              ...serverState,
+              properties: { ...serverState.properties, provisioningState: 'Updating' },
+            };
+            if (failureKind === 'connection') {
+              throw new TypeError('Failed to fetch');
+            }
+            if (failureKind === 'http408') {
+              return json(408, { error: { code: 'RequestTimeout', message: 'gateway timeout' } });
+            }
+            return new Promise((_resolve, reject) => {
+              init.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+                once: true,
+              });
+            });
+          }
+          serverState = {
+            ...serverState,
+            properties: {
+              ...serverState.properties,
+              ...payload.properties,
+              provisioningState: 'Succeeded',
+            },
+          };
+          return json(200, serverState);
+        }
+        if (putCount === 1) {
+          getsAfterUncertainPut += 1;
+          if (getsAfterUncertainPut >= 2) {
+            serverState = {
+              ...serverState,
+              properties: {
+                ...serverState.properties,
+                defaultResourceQuota: {
+                  ...serverState.properties.defaultResourceQuota,
+                  cpuRequest: '650m',
+                },
+                provisioningState: 'Succeeded',
+              },
+            };
+          }
+        }
+        return json(200, serverState);
+      });
+
+      const first = updateManagedNamespace({
+        ...scope,
+        cpuRequest: 650,
+        ...(failureKind === 'abort' ? { signal: controller.signal } : {}),
+      }).catch(error => error);
+      if (failureKind === 'abort') {
+        await vi.waitFor(() => expect(putCount).toBe(1));
+        controller.abort(new Error('put aborted'));
+        await expect(first).resolves.toMatchObject({ message: 'put aborted' });
+      } else {
+        await expect(first).resolves.toBeInstanceOf(Error);
+      }
+
+      const second = updateManagedNamespace({ ...scope, ingressPolicy: 'AllowAll' });
+      await vi.runAllTimersAsync();
+      const final = (await second) as ReturnType<typeof resource>;
+      expect(getsAfterUncertainPut).toBeGreaterThanOrEqual(2);
+      expect(final.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '650m' });
+      expect(final.properties.defaultNetworkPolicy).toMatchObject({ ingress: 'AllowAll' });
+    }
+  );
+
+  test('tracks an accepted 202 PUT even when its provisioningState is malformed', async () => {
+    let serverState = resource();
+    let getsAfterMalformed202 = 0;
+    let putCount = 0;
+    mocks.fetch.mockImplementation(async (_input, init) => {
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const payload = JSON.parse(String(init.body));
+        if (putCount === 1) {
+          serverState = {
+            ...serverState,
+            properties: { ...serverState.properties, provisioningState: 'Updating' },
+          };
+          return json(202, { properties: { provisioningState: '' } }, { 'retry-after': '1' });
+        }
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        return json(200, serverState);
+      }
+      if (putCount === 1) {
+        getsAfterMalformed202 += 1;
+        if (getsAfterMalformed202 >= 2) {
+          serverState = {
+            ...serverState,
+            properties: {
+              ...serverState.properties,
+              defaultResourceQuota: {
+                ...serverState.properties.defaultResourceQuota,
+                cpuRequest: '750m',
+              },
+              provisioningState: 'Succeeded',
+            },
+          };
+        }
+      }
+      return json(200, serverState);
+    });
+
+    await expect(updateManagedNamespace({ ...scope, cpuRequest: 750 })).rejects.toThrow(
+      'Malformed operation status'
+    );
+
+    const second = updateManagedNamespace({ ...scope, egressPolicy: 'DenyAll' });
+    await vi.runAllTimersAsync();
+    const final = (await second) as ReturnType<typeof resource>;
+    expect(getsAfterMalformed202).toBeGreaterThanOrEqual(2);
+    expect(final.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '750m' });
+    expect(final.properties.defaultNetworkPolicy).toMatchObject({ egress: 'DenyAll' });
+  });
+
+  test('preserves resource-only tracking when an account change fires during an in-flight poll', async () => {
+    let serverState = resource();
+    let putCount = 0;
+    let pollCalls = 0;
+    let resourceGetsAfterSwitch = 0;
+    let releasePoll!: (value: Response) => void;
+    const controller = new AbortController();
+    mocks.fetch.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/operations/in-flight-op')) {
+        pollCalls += 1;
+        return new Promise(resolve => {
+          releasePoll = resolve;
+        });
+      }
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const payload = JSON.parse(String(init.body));
+        if (putCount === 1) {
+          serverState = {
+            ...serverState,
+            properties: { ...serverState.properties, provisioningState: 'Updating' },
+          };
+          return json(202, undefined, {
+            'azure-asyncoperation': '/operations/in-flight-op',
+            'retry-after': '1',
+          });
+        }
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        return json(200, serverState);
+      }
+      if (putCount === 1) {
+        resourceGetsAfterSwitch += 1;
+        if (resourceGetsAfterSwitch >= 2) {
+          serverState = {
+            ...serverState,
+            properties: {
+              ...serverState.properties,
+              defaultResourceQuota: {
+                ...serverState.properties.defaultResourceQuota,
+                cpuRequest: '850m',
+              },
+              provisioningState: 'Succeeded',
+            },
+          };
+        }
+      }
+      return json(200, serverState);
+    });
+
+    const first = updateManagedNamespace({
+      ...scope,
+      cpuRequest: 850,
+      signal: controller.signal,
+    }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pollCalls).toBe(1);
+
+    // Account changes while poll is in flight; poll then returns InProgress with another operation URL
+    // before the first update is aborted. The downgrade must remain resource-only.
+    window.dispatchEvent(new CustomEvent('azure-account-change'));
+    releasePoll(
+      json(
+        200,
+        { status: 'InProgress' },
+        { 'azure-asyncoperation': '/operations/in-flight-op-2', 'retry-after': '10' }
+      )
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort(new Error('first aborted after switch'));
+    await expect(first).resolves.toMatchObject({ message: 'first aborted after switch' });
+
+    const second = updateManagedNamespace({ ...scope, egressPolicy: 'DenyAll' });
+    await vi.runAllTimersAsync();
+    const final = (await second) as ReturnType<typeof resource>;
+    expect(resourceGetsAfterSwitch).toBeGreaterThanOrEqual(2);
+    expect(
+      mocks.fetch.mock.calls.some(([u]) => String(u).includes('/operations/in-flight-op-2'))
+    ).toBe(false);
+    expect(final.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '850m' });
+    expect(final.properties.defaultNetworkPolicy).toMatchObject({ egress: 'DenyAll' });
+  });
+
+  test('downgrades pending write to resource polling when an account change fires while the PUT is in flight', async () => {
+    let serverState = resource();
+    let putCount = 0;
+    let resourceGetsAfterPut = 0;
+    mocks.fetch.mockImplementation(async (_input, init) => {
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const payload = JSON.parse(String(init.body));
+        if (putCount === 1) {
+          // Account changes while PUT is in flight before recordPending runs
+          window.dispatchEvent(new CustomEvent('azure-account-change'));
+          serverState = {
+            ...serverState,
+            properties: { ...serverState.properties, provisioningState: 'Updating' },
+          };
+          return json(
+            202,
+            { properties: { provisioningState: 'Updating' } },
+            { 'azure-asyncoperation': '/operations/stale-put-op', 'retry-after': '1' }
+          );
+        }
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        return json(200, serverState);
+      }
+      if (putCount === 1) {
+        resourceGetsAfterPut += 1;
+        if (resourceGetsAfterPut >= 2) {
+          serverState = {
+            ...serverState,
+            properties: {
+              ...serverState.properties,
+              defaultResourceQuota: {
+                ...serverState.properties.defaultResourceQuota,
+                cpuRequest: '950m',
+              },
+              provisioningState: 'Succeeded',
+            },
+          };
+        }
+      }
+      return json(200, serverState);
+    });
+
+    await updateManagedNamespace({ ...scope, cpuRequest: 950, noWait: true });
+    const second = updateManagedNamespace({ ...scope, ingressPolicy: 'AllowAll' });
+    await vi.runAllTimersAsync();
+    const final = (await second) as ReturnType<typeof resource>;
+    expect(resourceGetsAfterPut).toBeGreaterThanOrEqual(2);
+    expect(
+      mocks.fetch.mock.calls.some(([u]) => String(u).includes('/operations/stale-put-op'))
+    ).toBe(false);
+    expect(final.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '950m' });
+    expect(final.properties.defaultNetworkPolicy).toMatchObject({ ingress: 'AllowAll' });
+  });
+
+  test('serializes equivalent Unicode resource-group spellings regardless of percent-encoded case', async () => {
+    let serverState = resource();
+    let opStatus = 'InProgress';
+    let putCount = 0;
+    mocks.fetch.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/operations/unicode-op')) {
+        const current = opStatus;
+        opStatus = 'Succeeded';
+        if (current === 'Succeeded') {
+          serverState = {
+            ...serverState,
+            properties: {
+              ...serverState.properties,
+              defaultResourceQuota: {
+                ...serverState.properties.defaultResourceQuota,
+                cpuRequest: '325m',
+              },
+              provisioningState: 'Succeeded',
+            },
+          };
+        }
+        return json(200, { status: current }, { 'retry-after': '1' });
+      }
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const payload = JSON.parse(String(init.body));
+        if (putCount === 1) {
+          return json(
+            202,
+            { properties: { provisioningState: 'Updating' } },
+            { 'azure-asyncoperation': '/operations/unicode-op', 'retry-after': '1' }
+          );
+        }
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        return json(200, serverState);
+      }
+      return json(200, serverState);
+    });
+
+    await updateManagedNamespace({
+      ...scope,
+      resourceGroup: 'RÉSUMÉ',
+      cpuRequest: 325,
+      noWait: true,
+    });
+    const second = updateManagedNamespace({
+      ...scope,
+      resourceGroup: 'résumé',
+      egressPolicy: 'DenyAll',
+    });
+    await vi.runAllTimersAsync();
+    const final = (await second) as ReturnType<typeof resource>;
+    expect(final.properties.defaultResourceQuota).toMatchObject({ cpuRequest: '325m' });
+    expect(final.properties.defaultNetworkPolicy).toMatchObject({ egress: 'DenyAll' });
+  });
+
+  test('terminates queued pending-write polling when a 202 location body reports failed provisioningState', async () => {
+    let serverState = resource();
+    let putCount = 0;
+    let locationPolls = 0;
+    mocks.fetch.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/operations/loc-mixed-202')) {
+        locationPolls += 1;
+        return json(
+          202,
+          { status: 'InProgress', properties: { provisioningState: 'Failed' } },
+          { 'retry-after': '1' }
+        );
+      }
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const payload = JSON.parse(String(init.body));
+        if (putCount === 1) {
+          return json(
+            202,
+            { properties: { provisioningState: 'Updating' } },
+            { location: '/operations/loc-mixed-202', 'retry-after': '1' }
+          );
+        }
+        serverState = {
+          ...serverState,
+          properties: {
+            ...serverState.properties,
+            ...payload.properties,
+            provisioningState: 'Succeeded',
+          },
+        };
+        return json(200, serverState);
+      }
+      return json(200, serverState);
+    });
+
+    const firstPromise = updateManagedNamespace({ ...scope, cpuRequest: 375, noWait: true });
+    expectTypeOf(firstPromise).toEqualTypeOf<Promise<unknown>>();
+    await firstPromise;
+
+    const secondPromise = updateManagedNamespace({ ...scope, egressPolicy: 'DenyAll' });
+    expectTypeOf(secondPromise).toEqualTypeOf<Promise<ManagedNamespaceResource>>();
+    expectTypeOf(() => updateManagedNamespace({ ...scope, noWait: false })).returns.toEqualTypeOf<
+      Promise<ManagedNamespaceResource>
+    >();
+    expectTypeOf((noWait: boolean) =>
+      updateManagedNamespace({ ...scope, noWait })
+    ).returns.toEqualTypeOf<Promise<unknown>>();
+    await vi.runAllTimersAsync();
+    const final = await secondPromise;
+    expect(locationPolls).toBe(1);
+    expect(final.properties.defaultNetworkPolicy).toMatchObject({ egress: 'DenyAll' });
   });
 });

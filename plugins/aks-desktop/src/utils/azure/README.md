@@ -376,8 +376,12 @@ than replacing them. Native namespace labels remain Kubernetes API operations.
 `noWait` returns after the service accepts the PUT; otherwise the helper waits
 for operation completion and reads the final namespace. Errors and conflicts
 are surfaced rather than replaying a failed PUT or reporting accepted work as
-completed. Default token acquisition remains CLI-backed through `az-token.ts`;
-the migrated resource operations themselves use HTTP.
+completed, except when ARM rejects the PUT with HTTP 400 `BadRequest` because
+the parent AKS cluster is still `Updating` — in that case, the helper waits
+and retries with a fresh GET and merged PUT until the update deadline (even
+with `noWait`). Default token acquisition remains CLI-backed through
+`az-token.ts` unless a `credential` is injected (which bypasses CLI account
+and cloud discovery); the migrated resource operations themselves use HTTP.
 
 Update requests use the ten-minute transport budget so GET retries can honor
 `Retry-After` values longer than one minute. The outer deadline still bounds the

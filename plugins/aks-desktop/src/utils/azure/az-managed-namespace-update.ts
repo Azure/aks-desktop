@@ -18,13 +18,25 @@ import {
   validateUpdateOptions,
 } from './az-managed-namespace-payload';
 import {
+  classifyPollResponse,
+  continuation,
+  isParentClusterUpdating,
+  isTerminalOperationError,
+  isUncertainPutError,
+  operationError,
+  parseOperationState,
+  type PollTarget,
+  runSerializedNamespaceUpdate,
+  safeNoWaitTarget,
+  waitForPendingNamespaceWrite,
+} from './az-managed-namespace-queue';
+import {
   managedNamespaceRequest,
   validateManagedNamespaceTarget,
 } from './az-managed-namespace-request';
 
 const UPDATE_TIMEOUT_MS = 10 * 60 * 1000;
 type Policy = 'AllowAll' | 'AllowSameNamespace' | 'DenyAll';
-type PollTarget = { url: string; kind: 'operation' | 'location' | 'resource' };
 
 /** Scope of a single AKS managed namespace and optional REST/authentication overrides. */
 export interface ManagedNamespaceScope
@@ -163,10 +175,9 @@ async function request(
   context: Awaited<ReturnType<typeof resourceContext>> &
     Partial<Pick<AzRequestOptions, 'timeoutMs'>>,
   signal?: AbortSignal,
-  extra: Partial<AzRequestOptions> = {},
-  forceAccountVerification = false
+  extra: Partial<AzRequestOptions> = {}
 ) {
-  await context.verifyAccount(forceAccountVerification, signal);
+  await context.verifyAccount(false, signal);
   return azRequestRaw<unknown>({
     url,
     apiVersion: context.apiVersion,
@@ -202,67 +213,13 @@ export async function getManagedNamespaceResource(
   }
 }
 
-function state(value: unknown, operation: boolean, response: AzResponse<unknown>): string {
-  const raw = isRecord(value)
-    ? operation
-      ? value.status
-      : isRecord(value.properties)
-      ? value.properties.provisioningState
-      : undefined
-    : undefined;
-  if (typeof raw !== 'string' || !raw.trim())
-    throw operationError('Malformed operation status', response);
-  const status = raw.toLowerCase();
-  if (['failed', 'error', 'canceled', 'cancelled'].includes(status)) {
-    throw operationError(`Managed namespace operation ${raw}`, response);
-  }
-  if (status === 'succeeded') return status;
-  return status;
-}
-
-function operationError(message: string, response: AzResponse<unknown>): AzureRequestError {
-  const error = isRecord(response.data) && isRecord(response.data.error) ? response.data.error : {};
-  const requestId =
-    response.headers.get('x-ms-request-id') ?? response.headers.get('request-id') ?? undefined;
-  const correlationId = response.headers.get('x-ms-correlation-request-id') ?? undefined;
-  const code = typeof error.code === 'string' ? error.code : undefined;
-  const detail = typeof error.message === 'string' ? error.message : undefined;
-  return new AzureRequestError(
-    [
-      message,
-      code,
-      detail,
-      requestId && `request ID ${requestId}`,
-      correlationId && `correlation ID ${correlationId}`,
-    ]
-      .filter(Boolean)
-      .join(': '),
-    { status: response.status, requestId, correlationId, code }
-  );
-}
-
-function continuation(
-  response: AzResponse<unknown>,
-  base: string,
-  origin: string
-): PollTarget | undefined {
-  const asyncUrl = response.headers.get('azure-asyncoperation');
-  const location = asyncUrl ?? response.headers.get('location');
-  if (!location) return undefined;
-  let next: URL;
-  try {
-    next = new URL(location, base);
-  } catch {
-    throw operationError('Invalid operation URL', response);
-  }
-  if (next.origin !== origin || next.username || next.password) {
-    throw operationError('Refusing untrusted managed namespace operation URL', response);
-  }
-  return { url: next.href, kind: asyncUrl ? 'operation' : 'location' };
-}
-
 /**
- * Merges writable settings into a fresh GET and submits one ARM PUT.
+ * Merges writable settings into a fresh GET and submits an ARM PUT.
+ * Updates targeting the same namespace URL are serialized through service completion,
+ * including waiting on pending `noWait` writes before starting a subsequent update.
+ * Retries with a fresh GET and merged PUT until the update deadline only when ARM rejects
+ * the PUT with HTTP 400 BadRequest because the parent AKS cluster is still Updating
+ * (including with noWait); other PUT failures are surfaced without replay.
  * If ARM returns an ETag, it is forwarded as If-Match; enforcement by this API is not guaranteed.
  * @param options - Scope, desired quota/policy/label changes, and optional no-wait or cancellation.
  * @returns Accepted PUT body for noWait; otherwise the full resource from the final successful GET.
@@ -280,86 +237,136 @@ export async function updateManagedNamespaceResource(
   const abort = () => controller.abort(options.signal?.reason);
   if (options.signal?.aborted) abort();
   else options.signal?.addEventListener('abort', abort, { once: true });
-  const timeout = setTimeout(
-    () =>
-      controller.abort(
-        new AzureRequestError('Managed namespace update timed out after 10 minutes')
-      ),
-    UPDATE_TIMEOUT_MS
+  const timeoutMs = options.timeoutMs ?? UPDATE_TIMEOUT_MS;
+  const timeoutError = new AzureRequestError(
+    timeoutMs === UPDATE_TIMEOUT_MS
+      ? 'Managed namespace update timed out after 10 minutes'
+      : `Managed namespace update timed out after ${timeoutMs} ms`
   );
+  const timeout = setTimeout(() => controller.abort(timeoutError), timeoutMs);
   const signal = controller.signal;
   try {
     validateUpdateOptions(options);
     const context = {
       ...(await resourceContext({ ...options, signal })),
-      timeoutMs: UPDATE_TIMEOUT_MS,
+      timeoutMs,
     };
     const { url, origin } = context;
-    const initial = await request(url, context, signal);
-    const current = validateManagedNamespaceResource(initial.data);
-    const etag = initial.headers.get('etag') ?? current.eTag;
-    let response = await request(
-      url,
-      context,
-      signal,
-      {
-        method: 'PUT',
-        body: buildManagedNamespaceUpdateBody(current, options),
-        ...(etag ? { ifMatch: etag } : {}),
-      },
-      true
-    );
-    if (![200, 201, 202].includes(response.status)) {
-      throw operationError('Unexpected managed namespace PUT response', response);
-    }
-    const putState =
-      isRecord(response.data) && isRecord(response.data.properties)
-        ? response.data.properties.provisioningState
-        : undefined;
-    if (putState !== undefined) state(response.data, false, response);
-    if (options.noWait) return response.data ?? {};
-    let next = continuation(response, url, origin);
-    let pending = response.status === 202 || Boolean(next);
-    if (putState !== undefined)
-      pending = state(response.data, false, response) !== 'succeeded' || pending;
-    next ??= { url, kind: 'resource' };
-    while (pending) {
-      await waitForAzureRetry(response.headers, signal);
-      response = await request(next.url, context, signal);
-      if (
-        next.kind === 'location' &&
-        response.data === undefined &&
-        [200, 204].includes(response.status)
-      ) {
-        break;
+    return await runSerializedNamespaceUpdate(url, signal, async (pendingWrite, queueOps) => {
+      if (pendingWrite) {
+        await waitForPendingNamespaceWrite({
+          pending: pendingWrite,
+          url,
+          origin,
+          signal,
+          sendGet: targetUrl => request(targetUrl, context, signal),
+        });
+        queueOps.clearPending();
       }
-      // Location polling may return an operation status or a resource body.
-      const operation =
-        next.kind === 'operation' || (isRecord(response.data) && 'status' in response.data);
-      if (response.status === 202 && (next.kind === 'location' || !operation)) {
-        if (isRecord(response.data)) {
-          if (typeof response.data.status === 'string') {
-            state(response.data, true, response);
+      const recordInFlight = (target: PollTarget, headers?: Headers) =>
+        queueOps.recordPending({
+          resourceUrl: url,
+          next: target,
+          headers,
+          origin,
+          expiresAt: Date.now() + UPDATE_TIMEOUT_MS,
+        });
+      let response: AzResponse<unknown>;
+      for (let attempt = 0; ; attempt++) {
+        const initial = await request(url, context, signal);
+        const current = validateManagedNamespaceResource(initial.data);
+        const etag = initial.headers.get('etag') ?? current.eTag;
+        await context.verifyAccount(true, signal);
+        try {
+          response = await request(url, context, signal, {
+            method: 'PUT',
+            body: buildManagedNamespaceUpdateBody(current, options),
+            ...(etag ? { ifMatch: etag } : {}),
+          });
+          break;
+        } catch (error) {
+          if (!isParentClusterUpdating(error)) {
+            if (isUncertainPutError(error)) recordInFlight({ url, kind: 'resource' });
+            throw error;
           }
-          if (
-            isRecord(response.data.properties) &&
-            typeof response.data.properties.provisioningState === 'string'
-          ) {
-            state(response.data, false, response);
+          try {
+            await waitForAzureRetry(undefined, signal, attempt);
+          } catch (waitError) {
+            if (waitError === timeoutError && !options.signal?.aborted) throw error;
+            throw waitError;
           }
         }
-        pending = true;
-      } else {
-        pending = state(response.data, operation, response) !== 'succeeded';
       }
-      if (pending) next = continuation(response, next.url, origin) ?? next;
-    }
-    for (;;) {
-      const final = await request(url, context, signal);
-      const result = validateManagedNamespaceResource(final.data);
-      if (state(result, false, final) === 'succeeded') return result;
-      await waitForAzureRetry(final.headers, signal);
-    }
+      if (![200, 201, 202].includes(response.status)) {
+        recordInFlight({ url, kind: 'resource' });
+        throw operationError('Unexpected managed namespace PUT response', response);
+      }
+      const hasContinuationHeader = Boolean(
+        response.headers.get('azure-asyncoperation') || response.headers.get('location')
+      );
+      if (response.status === 202 || hasContinuationHeader) {
+        recordInFlight({ url, kind: 'resource' }, response.headers);
+      }
+      const putState =
+        isRecord(response.data) && isRecord(response.data.properties)
+          ? response.data.properties.provisioningState
+          : undefined;
+      if (putState !== undefined) {
+        try {
+          if (parseOperationState(response.data, false, response) !== 'succeeded') {
+            recordInFlight({ url, kind: 'resource' }, response.headers);
+          }
+        } catch (error) {
+          if (isTerminalOperationError(error)) queueOps.clearPending();
+          else recordInFlight({ url, kind: 'resource' }, response.headers);
+          throw error;
+        }
+      }
+      if (options.noWait) {
+        const noWaitNext = safeNoWaitTarget(response, url, origin);
+        if (noWaitNext) {
+          recordInFlight(noWaitNext, response.headers);
+        } else {
+          queueOps.clearPending();
+        }
+        return response.data ?? {};
+      }
+      let next = continuation(response, url, origin);
+      let pending = response.status === 202 || Boolean(next);
+      if (putState !== undefined)
+        pending = parseOperationState(response.data, false, response) !== 'succeeded' || pending;
+      next ??= { url, kind: 'resource' };
+      if (pending) recordInFlight(next, response.headers);
+      try {
+        while (pending) {
+          await waitForAzureRetry(response.headers, signal);
+          response = await request(next.url, context, signal);
+          const outcome = classifyPollResponse(response, next.kind);
+          if (outcome.state === 'failed') {
+            throw operationError(`Managed namespace operation ${outcome.raw}`, response, true);
+          }
+          pending = outcome.state === 'pending';
+          if (pending) {
+            recordInFlight({ url, kind: 'resource' }, response.headers);
+            next = continuation(response, next.url, origin) ?? next;
+            recordInFlight(next, response.headers);
+          }
+        }
+        for (;;) {
+          const final = await request(url, context, signal);
+          const result = validateManagedNamespaceResource(final.data);
+          if (parseOperationState(result, false, final) === 'succeeded') {
+            queueOps.clearPending();
+            return result;
+          }
+          recordInFlight({ url, kind: 'resource' }, final.headers);
+          await waitForAzureRetry(final.headers, signal);
+        }
+      } catch (error) {
+        if (isTerminalOperationError(error)) queueOps.clearPending();
+        throw error;
+      }
+    });
   } finally {
     clearTimeout(timeout);
     options.signal?.removeEventListener('abort', abort);

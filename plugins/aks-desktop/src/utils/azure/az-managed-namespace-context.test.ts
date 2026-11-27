@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ command: vi.fn(), fetch: vi.fn() }));
 vi.mock('../shared/runCommandAsync', () => ({ runCommandAsync: mocks.command }));
 vi.mock('./az-cli-path', () => ({ getAzCommand: () => 'az' }));
 
+import { resetPendingNamespaceWrites } from './az-managed-namespace-queue';
 import { getManagedNamespaceDetails, updateManagedNamespace } from './az-namespaces';
 
 const first = '11111111-2222-3333-4444-555555555555';
@@ -51,6 +52,7 @@ function response(status: number, body?: unknown, headers: Record<string, string
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetPendingNamespaceWrites();
   window.dispatchEvent(new CustomEvent('azure-auth-update'));
   cloudName = 'AzureCloud';
   mocks.command.mockReset().mockImplementation(async (_command, args: string[]) => {
