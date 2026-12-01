@@ -385,13 +385,6 @@
             "allowTrailingArgs": true
           },
           {
-            "tool": "az",
-            "args": [
-              "acr"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
             "tool": "kubectl",
             "args": [
               "config"
@@ -429,13 +422,6 @@
             "args": [
               "cloud",
               "show"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
-            "tool": "az",
-            "args": [
-              "acr"
             ],
             "allowTrailingArgs": true
           },
@@ -573,13 +559,6 @@
             "allowTrailingArgs": true
           },
           {
-            "tool": "az",
-            "args": [
-              "acr"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
             "tool": "kubectl",
             "args": [
               "config"
@@ -617,13 +596,6 @@
             "args": [
               "cloud",
               "show"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
-            "tool": "az",
-            "args": [
-              "acr"
             ],
             "allowTrailingArgs": true
           },
