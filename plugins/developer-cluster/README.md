@@ -20,7 +20,8 @@ writes and removes the cluster's kubeconfig entries; the plugin provides the gui
 5. **Creating your Developer Cluster.** One progress message until AKS Desktop confirms the
    cluster is usable, with a note that the first create downloads components for 10-15 minutes.
 6. **Overview.** After a successful Create, **Go to Overview** opens it. It shows the cluster's
-   name, Kubernetes version and status, **View**, and **Delete** at the bottom of the page.
+   name, Kubernetes distribution and version, status, **View**, and **Delete** at the bottom of
+   the page.
    **Delete** in the cluster's Actions menu on AKS Desktop's Home starts the same Delete after a
    confirmation and opens Overview, which shows the progress.
 
@@ -39,7 +40,7 @@ passes `--output json`, and the plugin reads the final `result` event:
 * `cluster delete --name <name> --yes`, only after the plugin's confirmation dialog.
 
 The CLI marks the context it writes with `context_info.managedBy: aks-devctl`; the plugin finds
-its cluster that way and reads its name, Kubernetes version and image from the same
+its cluster that way and reads its name, Kubernetes distribution, version and image from the same
 `context_info`. The source of truth is the code: [src/cli/commands.ts](src/cli/commands.ts)
 (argv and result checks), [src/cli/runner.ts](src/cli/runner.ts) (output and failure codes) and
 [src/contract/devctl.ts](src/contract/devctl.ts) (the context metadata).
@@ -54,6 +55,9 @@ its cluster that way and reads its name, Kubernetes version and image from the s
   control-plane IP `off`. The CLI takes the provider, distro, reach and control-plane IP from
   its settings, whose defaults are these values; the plugin passes only
   `--kubernetes-distribution K8s`.
+* Overview shows the distribution recorded in `context_info.distribution` and its default
+  networking: Cilium for K8s, bundled Flannel for K3s. A context without a recognized
+  distribution, such as one from a CLI before 2026-11-24, shows Unknown.
 * Runs only inside an AKS Desktop build that grants the plugin the `aks-devctl` commands. When
   the browser reports a platform other than Windows x64, the environment step blocks Setup;
   without the grants, a command fails with a fixed `unavailable` or `denied` sentence.

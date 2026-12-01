@@ -15,6 +15,23 @@ export const LOCAL_DISTRIBUTION = 'K8s';
 export const LOCAL_NODE_COUNT = 1;
 
 /**
+ * A Kubernetes distribution the plugin supports: a `--kubernetes-distribution` value of
+ * `cluster create`, which the CLI records as `context_info.distribution`
+ * (`aks-devctl/src/pkg/edgecore/kubeconfig.go`, `newContextInfo`).
+ */
+export type KubernetesDistribution = 'K8s' | 'K3s';
+
+/**
+ * Whether a value is a Kubernetes distribution the plugin supports.
+ *
+ * @param value - The value to check.
+ * @returns True for `K8s` or `K3s`.
+ */
+export function isKubernetesDistribution(value: unknown): value is KubernetesDistribution {
+  return value === 'K8s' || value === 'K3s';
+}
+
+/**
  * The `context_info.managedBy` the CLI records on every context it writes
  * (`aks-devctl/src/pkg/edgecore/kubeconfig.go`, `tagBareMetalContexts`). It alone identifies
  * Developer Cluster's context among the contexts Headlamp loaded; Delete's kubeconfig pruning

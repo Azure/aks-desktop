@@ -40,6 +40,7 @@ vi.mock('./platform', () => ({
 const VERSION = 'v1.36.5';
 
 const TARGET: LocalTarget = {
+  distribution: 'K8s',
   name: 'dev-cluster',
   contextName: 'dev-cluster',
   listName: 'dev-cluster',
