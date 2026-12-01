@@ -152,7 +152,6 @@ test('AKS command policies retain only current CLI consumers', () => {
       'aks',
       'account',
       'cloud',
-      'acr',
     ];
     assert.deepEqual(policy.approvedCommands, [
       ...prefixes.map(prefix => ({
@@ -167,7 +166,6 @@ test('AKS command policies retain only current CLI consumers', () => {
     for (const args of [
       ['account', 'show', '-o', 'json'],
       ['aks', 'namespace', 'show'],
-      ['acr', 'list'],
     ]) {
       assert.equal(isRunCommandAllowed(policy.grants, 'az', args), true);
       assert.equal(isRunCommandAllowed(policy.approvedCommands, 'az', args), true);
@@ -199,6 +197,11 @@ test('AKS command policies retain only current CLI consumers', () => {
         ['ad', 'user', 'list'],
         ['feature', 'show'],
         ['group', 'list'],
+        ['acr'],
+        ['acr', 'list'],
+        ['acr', 'create'],
+        ['acr', 'repository', 'list'],
+        ['acr', 'repository', 'show-tags'],
         ['connectedk8s', 'delete'],
         ['vm', 'list'],
         ['aksarc', 'list'],

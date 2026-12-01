@@ -28,7 +28,7 @@ This directory contains the Azure integration layer for AKS Desktop. Azure resou
 | `az-identity.ts`           | Role assignments, scope building, and kubelet identity lookup                |
 | `az-managed-identities.ts` | Managed identity CRUD                                                        |
 | `az-ad.ts`                 | Microsoft Graph Entra user search and identifier resolution                  |
-| `az-acr.ts`                | Container registry creation, listing, and image discovery                    |
+| `az-acr.ts`                | Container registry creation, listing, and role-assignment mode lookup        |
 | `az-federation.ts`         | Federated credentials for GitHub Actions and Kubernetes OIDC                 |
 
 ### Orchestration Modules
@@ -67,6 +67,13 @@ az-validation.ts  (standalone — no internal imports)
 ```
 
 No circular dependencies. `az-cli-core.ts` is the single hub — every domain module imports from it.
+
+Unused repository/tag listing (`getContainerImages` and `getImagesFromRegistry`)
+was removed, not migrated to REST. Its Azure client callers and interface were
+deleted in commit `3513ae020`. Registry creation, listing, and role-assignment mode
+lookup remain active through ARM REST. The desktop plugin no longer needs `az acr`
+command permissions; CLI commands in external GitHub workflows and the standalone
+ACR test harness do not use those permissions.
 
 ## Direct REST calls
 
