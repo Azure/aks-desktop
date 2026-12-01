@@ -1,9 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 
-// The Configure step of Setup: the cluster name, pre-filled with a default, a Kubernetes version
-// taken only from `cluster get-versions`, and an optional NVIDIA GPU checkbox with its
-// requirements. The platform, network plug-in and node count are fixed and read-only. Preview
+// The Configure step of Setup: the cluster name, pre-filled with a default, the Kubernetes
+// distribution (K8s by default, or K3s), a Kubernetes version taken only from
+// `cluster get-versions`, and an optional NVIDIA GPU checkbox with its requirements. The
+// networking shown follows the distribution; the platform and node count are read-only. Preview
 // supports one cluster: while one is registered, Next stays disabled, and the Setup frame shows
 // Overview instead. Inputs live in memory; a reload or a direct link returns to the environment
 // step. Nothing changes the computer here.
@@ -17,6 +18,8 @@ import {
   Checkbox,
   FormControlLabel,
   MenuItem,
+  Radio,
+  RadioGroup,
   Stack,
   TextField,
   Typography,
@@ -31,10 +34,11 @@ import {
   ClusterNameProblem,
   clusterNameProblem,
 } from '../../contract/clusterName';
+import { isKubernetesDistribution, KubernetesDistribution } from '../../contract/devctl';
 import { PLUGIN_ROUTES } from '../../contract/routes';
 import { defaultKubernetesVersion } from '../../workflow/setup';
 import { getWorkflowState } from '../../workflow/store';
-import { TextRow } from '../shared/clusterText';
+import { networkingText, TextRow } from '../shared/clusterText';
 import { Card, DetailRows } from '../shared/DetailCard';
 import { Translate } from '../shared/failureText';
 import { useSetupDraft, useWorkflow } from '../shared/hooks';
@@ -43,6 +47,8 @@ import { SetupFrame } from '../shared/SetupStepper';
 
 const NAME_ID = 'developer-cluster-cluster-name';
 const VERSION_LABEL_ID = 'developer-cluster-kubernetes-version-label';
+const DISTRIBUTION_LABEL_ID = 'developer-cluster-distribution-label';
+const DISTRIBUTION_HELP_ID = 'developer-cluster-distribution-help';
 const GPU_LABEL_ID = 'developer-cluster-gpu-label';
 const GPU_REQUIREMENTS_ID = 'developer-cluster-gpu-requirements';
 
@@ -84,14 +90,15 @@ function versionText(t: Translate, option: KubernetesVersionOption, recommended:
  * The read-only environment of a new cluster.
  *
  * @param t - The plugin's translate function.
+ * @param distribution - The selected distribution, which sets the networking.
  * @returns The rows of the Runtime environment card.
  */
-function environmentRows(t: Translate): TextRow[] {
+function environmentRows(t: Translate, distribution: KubernetesDistribution): TextRow[] {
   return [
     { name: String(t('Runs on')), value: String(t('On-device')) },
     { name: String(t('Environment')), value: String(t('WSL 2 / Ubuntu 24.04')) },
     { name: String(t('Cluster size')), value: String(t('Single node')) },
-    { name: String(t('Networking')), value: String(t('Cilium')) },
+    { name: String(t('Networking')), value: networkingText(t, distribution) },
   ];
 }
 
@@ -184,6 +191,7 @@ export function ConfigureStep() {
   const history = useHistory();
   const versions = state.versions ?? [];
   const [name, setName] = useState(draft.name);
+  const [distribution, setDistribution] = useState(draft.distribution);
   const [version, setVersion] = useState(() => initialVersion(draft.kubernetesVersion, versions));
   const [gpu, setGpu] = useState(draft.gpu);
 
@@ -195,7 +203,7 @@ export function ConfigureStep() {
   const recommended = defaultKubernetesVersion(versions);
   const valid =
     state.target === null &&
-    configurationValid({ ...draft, name, kubernetesVersion: version }, state);
+    configurationValid({ ...draft, name, distribution, kubernetesVersion: version }, state);
 
   /**
    * Records the inputs and opens the Review step. Re-checks the latest state: the click can follow
@@ -206,8 +214,9 @@ export function ConfigureStep() {
     const current = getSetupDraft();
     if (version === null || latest.target !== null) return;
     if (!setupStepAllowed('configure', current, latest)) return;
-    if (!configurationValid({ ...current, name, kubernetesVersion: version }, latest)) return;
-    configureCluster(name, version, gpu);
+    const configured = { ...current, name, distribution, kubernetesVersion: version };
+    if (!configurationValid(configured, latest)) return;
+    configureCluster(name, distribution, version, gpu);
     history.push(PLUGIN_ROUTES.review);
   }
 
@@ -240,6 +249,35 @@ export function ConfigureStep() {
                   onChange={event => setName(event.target.value)}
                   sx={HELPER_SX}
                 />
+              </Box>
+              <Box>
+                <FieldLabel id={DISTRIBUTION_LABEL_ID}>{t('Kubernetes distribution')}</FieldLabel>
+                <RadioGroup
+                  aria-labelledby={DISTRIBUTION_LABEL_ID}
+                  aria-describedby={DISTRIBUTION_HELP_ID}
+                  name="kubernetes-distribution"
+                  value={distribution}
+                  onChange={(_, value) => {
+                    if (isKubernetesDistribution(value)) setDistribution(value);
+                  }}
+                >
+                  <FormControlLabel
+                    value="K8s"
+                    control={<Radio size="small" />}
+                    label={t('K8s (default)')}
+                  />
+                  <FormControlLabel value="K3s" control={<Radio size="small" />} label={t('K3s')} />
+                </RadioGroup>
+                <Typography
+                  id={DISTRIBUTION_HELP_ID}
+                  variant="caption"
+                  component="p"
+                  color="text.secondary"
+                >
+                  {t(
+                    'K8s installs Kubernetes with kubeadm. K3s is a lightweight Kubernetes distribution packaged as a single binary.'
+                  )}
+                </Typography>
               </Box>
               <Box>
                 <FieldLabel id={VERSION_LABEL_ID}>{t('Kubernetes version')}</FieldLabel>
@@ -331,7 +369,7 @@ export function ConfigureStep() {
         </Box>
         <Box sx={{ flex: '2 1 260px', minWidth: 0 }}>
           <Card title={String(t('Runtime environment'))} headingLevel="h3" headerFill>
-            <DetailRows rows={environmentRows(t)} />
+            <DetailRows rows={environmentRows(t, distribution)} />
           </Card>
         </Box>
       </Box>

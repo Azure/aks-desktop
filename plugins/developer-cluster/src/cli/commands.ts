@@ -9,10 +9,10 @@
 // AKS Desktop grants these argv shapes exactly, so keep them in step with its grants. Every command
 // sits under `cluster` and asks for JSON Lines; the provider and the WSL image are CLI settings,
 // not flags, and the CLI names the WSL instance after the cluster. Callers pass only checked
-// values: a valid cluster name and a catalog version.
+// values: a valid cluster name, a supported distribution and a catalog version.
 
 import { isRecord } from '../contract/capability';
-import { K8S_VERSION_ARGUMENT, LOCAL_DISTRIBUTION } from '../contract/devctl';
+import { K8S_VERSION_ARGUMENT, KubernetesDistribution } from '../contract/devctl';
 import { CliCommandError, runCli } from './runner';
 
 /** JSON Lines events on stdout. */
@@ -89,6 +89,8 @@ export async function listKubernetesVersions(): Promise<readonly KubernetesVersi
 export interface CreateClusterInput {
   /** The cluster name, passed to `--name`; the CLI names the context after it. */
   readonly name: string;
+  /** Passed to `--kubernetes-distribution`; the CLI applies that distribution's CNI default. */
+  readonly distribution: KubernetesDistribution;
   /** The selected catalog entry's `version`. */
   readonly kubernetesVersion: string;
   /** NVIDIA GPU support. */
@@ -112,7 +114,7 @@ function reportedPath(value: unknown): boolean {
  * `--enable-gpu`; the CLI picks the GPU vendor. Rejects with `unexpected-result` when the result
  * names another context or no path, and with the runner's CliCommandError when the command fails.
  *
- * @param input - The cluster name, catalog version and GPU choice, already validated.
+ * @param input - The cluster name, distribution, catalog version and GPU choice, already validated.
  */
 export async function createCluster(input: CreateClusterInput): Promise<void> {
   const { name, kubernetesVersion, gpu } = input;
@@ -121,7 +123,7 @@ export async function createCluster(input: CreateClusterInput): Promise<void> {
     'create',
     ...OUTPUT,
     '--kubernetes-distribution',
-    LOCAL_DISTRIBUTION,
+    input.distribution,
     '--name',
     name,
     '--kubernetes-version',

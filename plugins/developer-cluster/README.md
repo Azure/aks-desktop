@@ -14,8 +14,9 @@ writes and removes the cluster's kubeconfig entries; the plugin provides the gui
 1. **Introduction.** What Developer Cluster is and what the PC needs, with a **Set up Developer Cluster** action.
 2. **Environment checks.** Read-only checks of Windows and WSL2. Ubuntu 24.04 is downloaded and
    installed as a new WSL instance named after the cluster only after the user explicitly agrees.
-3. **Configuration.** A validated cluster name and a Kubernetes release chosen from the releases
-   the CLI reports. The fixed settings are shown read-only.
+3. **Configuration.** A validated cluster name, a Kubernetes distribution (K8s, the default, or
+   K3s) and a Kubernetes release chosen from the releases the CLI reports. The fixed settings
+   are shown read-only.
 4. **Review.** **Create Cluster** is the first action that changes the PC.
 5. **Creating your Developer Cluster.** One progress message until AKS Desktop confirms the
    cluster is usable, with a note that the first create downloads components for 10-15 minutes.
@@ -35,7 +36,7 @@ AKS Desktop runs three `aks-devctl` commands for the plugin, in the exact shapes
 passes `--output json`, and the plugin reads the final `result` event:
 
 * `cluster get-versions`: the Kubernetes versions offered in Configure.
-* `cluster create --kubernetes-distribution K8s --name <name> --kubernetes-version <version>`,
+* `cluster create --kubernetes-distribution <K8s|K3s> --name <name> --kubernetes-version <version>`,
   plus `--enable-gpu` for a GPU cluster.
 * `cluster delete --name <name> --yes`, only after the plugin's confirmation dialog.
 
@@ -51,10 +52,13 @@ its cluster that way and reads its name, Kubernetes distribution, version and im
   Ubuntu 24.04.
 * One Developer Cluster per PC: Setup is blocked while one is registered. Each cluster has its
   own WSL instance, named after the cluster.
-* Fixed topology: driver `wsl`, distribution `K8s`, CNI `cilium`, one node, reach `shared`,
-  control-plane IP `off`. The CLI takes the provider, distro, reach and control-plane IP from
-  its settings, whose defaults are these values; the plugin passes only
-  `--kubernetes-distribution K8s`.
+* Distribution: `K8s` (the default) or `K3s`, chosen in Configure and passed as
+  `--kubernetes-distribution`. The CLI takes each distribution's CNI from its settings, whose
+  defaults are `cilium` for K8s and `none` for K3s, which keeps K3s's bundled Flannel. The
+  plugin passes no CNI flag.
+* Fixed topology: driver `wsl`, one node, reach `shared`, control-plane IP `off`. The CLI takes
+  the provider, distro, reach and control-plane IP from its settings, whose defaults are these
+  values.
 * Overview shows the distribution recorded in `context_info.distribution` and its default
   networking: Cilium for K8s, bundled Flannel for K3s. A context without a recognized
   distribution, such as one from a CLI before 2026-11-24, shows Unknown.

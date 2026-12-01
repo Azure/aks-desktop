@@ -11,7 +11,6 @@ export const CLI_COMMAND = 'aks-devctl';
 
 /** The fixed local topology: the CLI's Windows settings defaults, read-only in the UI. */
 export const LOCAL_DISTRO = 'Ubuntu-24.04';
-export const LOCAL_DISTRIBUTION = 'K8s';
 export const LOCAL_NODE_COUNT = 1;
 
 /**
