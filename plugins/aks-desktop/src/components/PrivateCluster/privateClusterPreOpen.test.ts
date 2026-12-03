@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mockProbe = vi.hoisted(() => vi.fn());
 const mockGetManagedClusterDetails = vi.hoisted(() => vi.fn());
+const mockGetPluginTranslation = vi.hoisted(() => vi.fn());
 
+vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
+  getPluginTranslation: mockGetPluginTranslation,
+}));
 vi.mock('../../utils/kubernetes/apiServerReachability', () => ({
   probeApiServer: mockProbe,
 }));
@@ -23,6 +27,8 @@ const SCOPE = { subscriptionId: 'sub-1', resourceGroup: 'rg-1' };
 const MESSAGE =
   "“aks-1” has a private API server, so AKS desktop can't reach it from this network. " +
   'Connect from a network that can reach it.';
+const LOCALIZED_MESSAGE =
+  '„aks-1“ hat einen privaten API-Server, daher kann AKS Desktop ihn aus diesem Netzwerk nicht erreichen.';
 
 /** Opens `aks-1` (or `cluster`) through the hook with the given kubeconfig server. */
 const open = (server: string, cluster = 'aks-1') =>
@@ -32,6 +38,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearPrivateAccessCache();
   mockProbe.mockResolvedValue('unreachable');
+  mockGetPluginTranslation.mockResolvedValue((key: string, options?: Record<string, unknown>) =>
+    key.replace('{{cluster}}', String(options?.cluster ?? ''))
+  );
 });
 
 afterEach(() => {
@@ -39,10 +48,12 @@ afterEach(() => {
 });
 
 describe('privateClusterPreOpenHook', () => {
-  test('shows the private message when a known private cluster is unreachable', async () => {
+  test('shows the plugin-translated message for a known private cluster', async () => {
     setClusterSettings('aks-1', { privateApiServer: true, azureRegistration: SCOPE });
+    mockGetPluginTranslation.mockResolvedValue(() => LOCALIZED_MESSAGE);
 
-    await expect(open(PUBLIC_SERVER)).rejects.toThrow(MESSAGE);
+    await expect(open(PUBLIC_SERVER)).rejects.toThrow(LOCALIZED_MESSAGE);
+    expect(mockGetPluginTranslation).toHaveBeenCalledWith('aks-desktop');
     expect(mockProbe).toHaveBeenCalledWith('aks-1', undefined);
     expect(mockGetManagedClusterDetails).not.toHaveBeenCalled();
   });

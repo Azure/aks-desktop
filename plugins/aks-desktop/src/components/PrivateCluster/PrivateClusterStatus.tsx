@@ -13,6 +13,7 @@ import { useClusterSettingsValue } from '../../utils/shared/clusterSettingsStore
 interface PrivateClusterStatusProps {
   cluster?: { name?: string; server?: string } | null;
   error?: unknown;
+  defaultStatus?: React.ReactNode;
 }
 
 /** Reads the private fact, ignoring Arc clusters, whose server is a local proxy. */
@@ -20,7 +21,8 @@ const selectPrivateFact = (settings: ClusterSettings): boolean | undefined =>
   settings.clusterType === 'aksarc' ? false : settings.privateApiServer;
 
 /**
- * Cluster list status for private AKS clusters: a lock and "Private cluster".
+ * Cluster list status for private AKS clusters. Adds a lock to Headlamp's own
+ * status, except for an unreachable row, which gets the clearer private label.
  * Returns `null` for every other cluster so Headlamp shows its own status.
  *
  * Headlamp calls registered status callbacks as plain functions inside their own
@@ -28,6 +30,8 @@ const selectPrivateFact = (settings: ClusterSettings): boolean | undefined =>
  */
 export default function PrivateClusterStatus({
   cluster,
+  error,
+  defaultStatus,
 }: PrivateClusterStatusProps): React.ReactElement | null {
   const { t } = useTranslation();
   const fact = useClusterSettingsValue(cluster?.name ?? '', selectPrivateFact);
@@ -39,12 +43,27 @@ export default function PrivateClusterStatus({
   if (!isPrivate) {
     return null;
   }
+  const status = isUnavailable(error) ? (
+    <Typography variant="body2">{t('Private cluster')}</Typography>
+  ) : (
+    defaultStatus ?? <Typography variant="body2">{t('Private cluster')}</Typography>
+  );
+
   return (
     <Box display="flex" alignItems="center" gap={1} width="fit-content">
       <Box component="span" display="inline-flex" aria-hidden data-testid="private-cluster-lock">
         <Icon icon="mdi:lock-outline" width={16} />
       </Box>
-      <Typography variant="body2">{t('Private cluster')}</Typography>
+      {status}
     </Box>
   );
+}
+
+/** Whether Headlamp reports the proxy/network failure used by the pre-open flow. */
+function isUnavailable(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const status = (error as { status?: unknown }).status;
+  return status === 408 || status === 502 || status === 504;
 }
