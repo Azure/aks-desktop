@@ -132,6 +132,22 @@ describe('CreateAKSProjectPure — LoadingOverlay story interactions', () => {
 });
 
 describe('CreateAKSProjectPure — ErrorOverlay story interactions', () => {
+  it('retries from the error dialog without dismissing the wizard', () => {
+    const onRetryError = vi.fn().mockResolvedValue(undefined);
+    const onDismissError = vi.fn();
+    renderStory(ErrorOverlay.args!, { onRetryError, onDismissError });
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Retry' }));
+    expect(onRetryError).toHaveBeenCalledTimes(1);
+    expect(onDismissError).not.toHaveBeenCalled();
+  });
+
+  it('does not offer retry unless the caller supports it', () => {
+    renderStory(ErrorOverlay.args!);
+    expect(
+      within(screen.getByRole('alertdialog')).queryByRole('button', { name: 'Retry' })
+    ).toBeNull();
+  });
+
   it('calls onDismissError when Cancel in the error dialog is clicked', () => {
     const onDismissError = vi.fn();
     renderStory(ErrorOverlay.args!, { onDismissError });

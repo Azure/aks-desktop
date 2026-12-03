@@ -2,7 +2,12 @@
 // Licensed under the Apache 2.0.
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { listNamespaceRoleAssignments, verifyNamespaceAccess } from './az-namespace-access';
+import {
+  checkNamespaceExists,
+  listNamespaceRoleAssignments,
+  verifyNamespaceAccess,
+} from './az-namespace-access';
+import * as namespaces from './az-namespaces';
 
 const cli = vi.hoisted(() => vi.fn());
 vi.mock('../shared/runCommandAsync', () => ({ runCommandAsync: cli }));
@@ -54,8 +59,39 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   expect(cli).not.toHaveBeenCalled();
+});
+
+test('forwards the selected tenant, cloud and cancellation signal to namespace status', async () => {
+  const controller = new AbortController();
+  const requestOptions = {
+    tenantId: 'test-tenant',
+    cloudName: 'AzureUSGovernment',
+    signal: controller.signal,
+  };
+  const status = vi.spyOn(namespaces, 'checkNamespaceStatus').mockResolvedValue('Succeeded');
+  expect(
+    await checkNamespaceExists('aks', 'rg', 'project', subscriptionId, requestOptions)
+  ).toMatchObject({
+    exists: true,
+  });
+  expect(status).toHaveBeenCalledExactlyOnceWith({
+    clusterName: 'aks',
+    resourceGroup: 'rg',
+    namespaceName: 'project',
+    subscriptionId,
+    ...requestOptions,
+  });
+  status.mockRejectedValueOnce(new Error('Wizard closed'));
+  controller.abort(new Error('Wizard closed'));
+  expect(
+    await checkNamespaceExists('aks', 'rg', 'project', subscriptionId, requestOptions)
+  ).toMatchObject({
+    exists: false,
+    error: 'Wizard closed',
+  });
 });
 
 test('lists all direct managed assignments and keeps deleted principals in the result', async () => {

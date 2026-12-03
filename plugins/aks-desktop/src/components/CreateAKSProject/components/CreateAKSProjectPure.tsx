@@ -73,6 +73,8 @@ export interface CreateAKSProjectPureProps {
   creationProgress: string;
   /** Error message when creation failed; `null` otherwise (shows alertdialog overlay). */
   creationError: string | null;
+  /** Retries creation without leaving the wizard. */
+  onRetryError?: () => Promise<void>;
   /** Non-fatal problems from a project that was still created. */
   creationWarnings: string[];
   /** `true` when creation succeeded and the success dialog should be shown. */
@@ -124,6 +126,7 @@ export default function CreateAKSProjectPure({
   isCreating,
   creationProgress,
   creationError,
+  onRetryError,
   creationWarnings,
   showSuccessDialog,
   applicationName,
@@ -461,7 +464,7 @@ export default function CreateAKSProjectPure({
             puts aria-labelledby on; if set on the Dialog root prop it goes to the
             outer MuiModal-root div which has no aria-labelledby (axe: aria-dialog-name).
             disableEscapeKeyDown + onClose no-op for backdropClick ensure the only way
-            to dismiss is via the explicit Cancel button, matching alertdialog semantics.
+            to dismiss is via an explicit action button, matching alertdialog semantics.
             MDN: https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/alertdialog_role
             MUI: https://mui.com/material-ui/react-dialog/#accessibility */}
         <Dialog
@@ -541,6 +544,11 @@ export default function CreateAKSProjectPure({
             </Typography>
           </DialogContent>
           <DialogActions sx={{ justifyContent: 'center', pb: 2 }}>
+            {onRetryError && (
+              <Button variant="contained" onClick={onRetryError} disabled={isCreating}>
+                {t('Retry')}
+              </Button>
+            )}
             {/* autoFocus moves keyboard focus to Cancel when the alertdialog opens, satisfying
                 the MDN requirement that focus lands on the dismiss control immediately.
                 MUI Dialog handles focus trapping; autoFocus ensures the correct initial target.

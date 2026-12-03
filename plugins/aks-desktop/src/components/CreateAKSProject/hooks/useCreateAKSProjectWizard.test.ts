@@ -1,11 +1,22 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 
-import { act, renderHook, waitFor } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AzureSubscription } from '../types';
 
 const mockTrackFeature = vi.hoisted(() => vi.fn());
+const mockHistoryPush = vi.hoisted(() => vi.fn());
 const mockTrackError = vi.hoisted(() => vi.fn());
 const mockCheckNamespaceViaK8s = vi.hoisted(() => vi.fn());
 const mockCheckClusterAccessible = vi.hoisted(() => vi.fn());
@@ -71,8 +82,21 @@ vi.mock('../../../utils/shared/clusterSettings', () => ({
 }));
 
 vi.mock('react-router-dom', () => ({
-  useHistory: () => ({ push: vi.fn() }),
+  useHistory: () => ({ push: mockHistoryPush }),
 }));
+
+vi.mock('@kinvolk/headlamp-plugin/lib/CommonComponents', () => ({
+  PageGrid: ({ children }: { children: ReactNode }) => children,
+  SectionBox: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('../../AzureAuth/AzureAuthGuard', () => ({
+  default: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('../components/BasicsStep', () => ({ BasicsStep: () => null }));
+vi.mock('../components/AccessStep', () => ({ AccessStep: () => null }));
+vi.mock('../components/ReviewStep', () => ({ ReviewStep: () => null }));
+vi.mock('../../shared/ComputeStep', () => ({ ComputeStep: () => null }));
+vi.mock('../../shared/NetworkingStep', () => ({ NetworkingStep: () => null }));
 
 vi.mock('../../../utils/azure/az-namespace-access', () => ({
   checkNamespaceExists: vi.fn(),
@@ -144,8 +168,12 @@ import {
   createNamespaceRoleAssignment,
   verifyNamespaceAccess,
 } from '../../../utils/azure/az-namespace-access';
-import { createManagedNamespace } from '../../../utils/azure/az-namespaces';
+import {
+  createManagedNamespace,
+  type ManagedNamespaceCreation,
+} from '../../../utils/azure/az-namespaces';
 import { registerContainerServiceProvider } from '../../../utils/azure/az-resource-providers';
+import CreateAKSProject from '../CreateAKSProject';
 import { useCreateAKSProjectWizard } from './useCreateAKSProjectWizard';
 import { useFormData } from './useFormData';
 
@@ -201,8 +229,285 @@ describe('useCreateAKSProjectWizard', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('resumes user assignments through the error dialog Retry button without leaving the wizard', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.mocked(useFormData).mockReturnValue({
+      formData: {
+        ...defaultFormData,
+        subscription: 'sub-123',
+        cluster: 'aks',
+        resourceGroup: 'rg',
+        ingress: 'AllowAll',
+        egress: 'AllowAll',
+        userAssignments: [{ objectId: '00000000-1111-2222-3333-444444444444', role: 'Admin' }],
+      },
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockResolvedValueOnce({ success: true, stdout: '', stderr: '' })
+      .mockResolvedValue({ success: false, stdout: '', stderr: '', error: 'already exists' });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    vi.mocked(createNamespaceRoleAssignment)
+      .mockReset()
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' })
+      .mockResolvedValueOnce({
+        success: false,
+        stdout: '',
+        stderr: '',
+        error: 'temporary failure',
+      });
+    vi.mocked(verifyNamespaceAccess)
+      .mockReset()
+      .mockResolvedValue({ success: true, hasAccess: true, stdout: '', stderr: '' });
+    render(createElement(CreateAKSProject));
+    for (let step = 0; step < 4; step++) {
+      fireEvent.click(screen.getByRole('button', { name: /next/i }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Create Project' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog.textContent).toContain('temporary failure');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(7000);
+    });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(createManagedNamespace).toHaveBeenCalledTimes(1);
+    expect(createNamespaceRoleAssignment).toHaveBeenCalledTimes(6);
+    expect(mockHistoryPush).not.toHaveBeenCalled();
+  });
+
+  it('ignores repeated submit clicks while the same namespace is being created', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    let finish!: (value: { success: boolean; stdout: string; stderr: string }) => void;
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockReturnValue(
+        new Promise(resolve => {
+          finish = resolve;
+        })
+      );
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    const { result } = renderHook(() => useCreateAKSProjectWizard());
+    await act(async () => {
+      const first = result.current.handleSubmit();
+      await result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(createManagedNamespace).toHaveBeenCalledTimes(1);
+      finish({ success: true, stdout: '', stderr: '' });
+      await vi.advanceTimersByTimeAsync(7000);
+      await first;
+    });
+    expect(result.current.showSuccessDialog).toBe(true);
+  });
+
+  it('keeps accepted and completed creation across repeated retries from the error dialog', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.mocked(useFormData).mockReturnValue({
+      formData: {
+        ...defaultFormData,
+        subscription: 'sub-123',
+        cluster: 'aks',
+        resourceGroup: 'rg',
+        ingress: 'AllowAll',
+        egress: 'AllowAll',
+        userAssignments: [{ objectId: '00000000-1111-2222-3333-444444444444', role: 'Admin' }],
+      },
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    const waitForCompletion = vi
+      .fn<ManagedNamespaceCreation['waitForCompletion']>()
+      .mockResolvedValueOnce({ success: false, stdout: '', stderr: '', error: 'poll unavailable' })
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockImplementationOnce(async options => {
+        options.onAccepted?.({ waitForCompletion });
+        return { success: false, stdout: '', stderr: '', error: 'poll timed out' };
+      })
+      .mockResolvedValue({ success: false, stdout: '', stderr: '', error: 'already exists' });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    vi.mocked(createNamespaceRoleAssignment)
+      .mockReset()
+      .mockResolvedValueOnce({ success: false, stdout: '', stderr: '', error: 'role unavailable' })
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(verifyNamespaceAccess)
+      .mockReset()
+      .mockResolvedValue({ success: true, hasAccess: true, stdout: '', stderr: '' });
+    render(createElement(CreateAKSProject));
+    for (let step = 0; step < 4; step++) {
+      fireEvent.click(screen.getByRole('button', { name: /next/i }));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Create Project' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByRole('alertdialog').textContent).toContain('poll timed out');
+    expect(createNamespaceRoleAssignment).not.toHaveBeenCalled();
+    for (const expected of ['poll unavailable', 'role unavailable', null]) {
+      fireEvent.click(
+        within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Retry' })
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7000);
+      });
+      if (expected) expect(screen.getByRole('alertdialog').textContent).toContain(expected);
+      else expect(screen.queryByRole('alertdialog')).toBeNull();
+    }
+    expect(createManagedNamespace).toHaveBeenCalledTimes(1);
+    expect(waitForCompletion).toHaveBeenCalledTimes(2);
+    expect(createNamespaceRoleAssignment).toHaveBeenCalledTimes(6);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(mockHistoryPush).not.toHaveBeenCalled();
+  });
+
+  it('resumes an accepted create after the wizard timeout with a fresh signal', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.mocked(useFormData).mockReturnValue({
+      formData: {
+        ...defaultFormData,
+        subscription: 'sub-123',
+        ingress: 'AllowAll',
+        egress: 'AllowAll',
+      },
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    const waitForCompletion = vi
+      .fn<ManagedNamespaceCreation['waitForCompletion']>()
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    let finishOld!: (result: { success: boolean; stdout: string; stderr: string }) => void;
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockImplementationOnce(options => {
+        options.onAccepted?.({ waitForCompletion });
+        return new Promise(resolve => {
+          finishOld = resolve;
+        });
+      });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    const { result } = renderHook(() => useCreateAKSProjectWizard());
+    await act(async () => {
+      const first = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(600_100);
+      await first;
+    });
+    expect(result.current.creationError).toContain('timed out');
+    const oldSignal = vi.mocked(createManagedNamespace).mock.calls[0][0].signal;
+    expect(oldSignal?.aborted).toBe(true);
+    await act(async () => {
+      const retry = result.current.handleSubmit();
+      finishOld({ success: true, stdout: '', stderr: '' });
+      await vi.advanceTimersByTimeAsync(7000);
+      await retry;
+    });
+    const retrySignal = waitForCompletion.mock.calls[0][0]?.signal;
+    expect(retrySignal).toBeInstanceOf(AbortSignal);
+    expect(retrySignal).not.toBe(oldSignal);
+    expect(retrySignal?.aborted).toBe(false);
+    expect(createManagedNamespace).toHaveBeenCalledTimes(1);
+    expect(waitForCompletion).toHaveBeenCalledTimes(1);
+    expect(result.current.creationError).toBeNull();
+    expect(result.current.showSuccessDialog).toBe(true);
+  });
+
+  it('discards late acceptance after changing targets, even when returning to the original name', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const formData: ReturnType<typeof useFormData>['formData'] = {
+      ...defaultFormData,
+      subscription: 'sub-123',
+      cluster: 'aks',
+      resourceGroup: 'rg',
+      ingress: 'AllowAll',
+      egress: 'AllowAll',
+    };
+    vi.mocked(useFormData).mockReturnValue({
+      formData,
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    let finish!: (result: { success: boolean; stdout: string; stderr: string }) => void;
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finish = resolve;
+          })
+      )
+      .mockResolvedValue({ success: false, stdout: '', stderr: '', error: 'already exists' });
+    const waitForCompletion = vi.fn<ManagedNamespaceCreation['waitForCompletion']>();
+    const { result, rerender } = renderHook(() => useCreateAKSProjectWizard());
+    let oldSubmission!: Promise<void>;
+    await act(async () => {
+      oldSubmission = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const oldOptions = vi.mocked(createManagedNamespace).mock.calls[0][0];
+    formData.projectName = 'another-project';
+    rerender();
+    expect(oldOptions.signal?.aborted).toBe(true);
+    await act(async () => {
+      await result.current.handleSubmit();
+      oldOptions.onAccepted?.({ waitForCompletion });
+      finish({ success: true, stdout: '', stderr: '' });
+      await oldSubmission;
+    });
+    formData.projectName = defaultFormData.projectName;
+    rerender();
+    await act(async () => {
+      await result.current.handleSubmit();
+    });
+    expect(createManagedNamespace).toHaveBeenCalledTimes(3);
+    expect(waitForCompletion).not.toHaveBeenCalled();
+    expect(result.current.creationError).toContain('already exists');
+    expect(result.current.showSuccessDialog).toBe(false);
+  });
+
+  it('does not resume a previous wizard session after unmounting', async () => {
+    const waitForCompletion = vi.fn<ManagedNamespaceCreation['waitForCompletion']>();
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockImplementationOnce(async options => {
+        options.onAccepted?.({ waitForCompletion });
+        return { success: false, stdout: '', stderr: '', error: 'poll unavailable' };
+      })
+      .mockResolvedValue({ success: false, stdout: '', stderr: '', error: 'already exists' });
+    const first = renderHook(() => useCreateAKSProjectWizard());
+    await act(async () => {
+      await first.result.current.handleSubmit();
+    });
+    first.unmount();
+    const second = renderHook(() => useCreateAKSProjectWizard());
+    await act(async () => {
+      await second.result.current.handleSubmit();
+    });
+    expect(createManagedNamespace).toHaveBeenCalledTimes(2);
+    expect(waitForCompletion).not.toHaveBeenCalled();
+    expect(second.result.current.creationError).toContain('already exists');
   });
 
   it('has initial activeStep of 0', () => {
@@ -611,8 +916,117 @@ describe('useCreateAKSProjectWizard', () => {
       await submitPromise;
     });
 
-    expect(createManagedNamespace).toHaveBeenCalled();
+    expect(createManagedNamespace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        signal: vi.mocked(registerContainerServiceProvider).mock.calls[0][1]?.signal,
+        cloudName: 'AzureCloud',
+        tenantId: 'test-tenant',
+        labels: {
+          'headlamp.dev/project-id': defaultFormData.projectName,
+          'headlamp.dev/project-managed-by': 'aks-desktop',
+          'aks-desktop/project-subscription': 'sub-123',
+          'aks-desktop/project-resource-group': defaultFormData.resourceGroup,
+        },
+      })
+    );
   }, 10000);
+
+  it('reuses background provider registration after editing namespace settings before submission', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    let resolveRegistration!: (value: { success: boolean }) => void;
+    vi.mocked(registerContainerServiceProvider).mockReturnValue(
+      new Promise(resolve => {
+        resolveRegistration = resolve;
+      })
+    );
+    const formData: ReturnType<typeof useFormData>['formData'] = {
+      ...defaultFormData,
+      subscription: 'sub-123',
+      ingress: 'AllowAll',
+      egress: 'AllowAll',
+    };
+    vi.mocked(useFormData).mockReturnValue({
+      formData,
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    const { result, rerender } = renderHook(() => useCreateAKSProjectWizard());
+    const signal = vi.mocked(registerContainerServiceProvider).mock.calls[0][1]?.signal;
+    const edits: Partial<typeof formData>[] = [
+      { cluster: 'selected-cluster', resourceGroup: 'selected-group' },
+      { projectName: 'updated-project' },
+      { cpuRequest: 200, cpuLimit: 400, memoryRequest: 256, memoryLimit: 512 },
+      { ingress: 'AllowSameNamespace', egress: 'AllowAll' },
+    ];
+    for (const edit of edits) {
+      Object.assign(formData, edit);
+      rerender();
+      expect(signal?.aborted).toBe(false);
+    }
+    let submission!: Promise<void>;
+    await act(async () => {
+      submission = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(registerContainerServiceProvider).toHaveBeenCalledTimes(1);
+    expect(createManagedNamespace).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveRegistration({ success: true });
+      await vi.advanceTimersByTimeAsync(7000);
+      await submission;
+    });
+    expect(createManagedNamespace).toHaveBeenCalledWith(
+      expect.objectContaining({ signal, namespaceName: 'updated-project' })
+    );
+    expect(result.current.showSuccessDialog).toBe(true);
+  });
+
+  it('cancels an active submission when settings change while provider registration is pending', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    let resolveRegistration!: (value: { success: boolean }) => void;
+    vi.mocked(registerContainerServiceProvider).mockReturnValue(
+      new Promise(resolve => {
+        resolveRegistration = resolve;
+      })
+    );
+    const formData: ReturnType<typeof useFormData>['formData'] = {
+      ...defaultFormData,
+      subscription: 'sub-123',
+      ingress: 'AllowAll',
+      egress: 'AllowAll',
+    };
+    vi.mocked(useFormData).mockReturnValue({
+      formData,
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    const { result, rerender } = renderHook(() => useCreateAKSProjectWizard());
+    let submission!: Promise<void>;
+    await act(async () => {
+      submission = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    formData.projectName = 'changed-project';
+    rerender();
+    expect(vi.mocked(registerContainerServiceProvider).mock.calls[0][1]?.signal?.aborted).toBe(
+      true
+    );
+    await act(async () => {
+      resolveRegistration({ success: true });
+      await submission;
+    });
+    expect(createManagedNamespace).not.toHaveBeenCalled();
+    expect(result.current.isCreating).toBe(false);
+    expect(result.current.showSuccessDialog).toBe(false);
+  });
 
   it('does not create a namespace or report success after unmount while registration is pending', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
@@ -1105,6 +1519,192 @@ describe('useCreateAKSProjectWizard', () => {
       status: 'succeeded',
     });
   }, 10000);
+
+  it.each([
+    'namespace verification',
+    'role assignment',
+    'access verification',
+    'final verification',
+    'role timeout',
+  ])('retries %s without recreating a confirmed managed namespace', async failure => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.mocked(useFormData).mockReturnValue({
+      formData: {
+        ...defaultFormData,
+        subscription: 'sub-123',
+        cluster: 'aks',
+        resourceGroup: 'rg',
+        ingress: 'AllowAll',
+        egress: 'AllowAll',
+        userAssignments: [{ objectId: '00000000-1111-2222-3333-444444444444', role: 'Admin' }],
+      },
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockResolvedValueOnce({ success: true, stdout: '', stderr: '' })
+      .mockResolvedValue({ success: false, stdout: '', stderr: '', error: 'already exists' });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    vi.mocked(createNamespaceRoleAssignment)
+      .mockReset()
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(verifyNamespaceAccess)
+      .mockReset()
+      .mockResolvedValue({ success: true, hasAccess: true, stdout: '', stderr: '' });
+    if (failure === 'namespace verification') {
+      vi.mocked(checkNamespaceExists).mockResolvedValueOnce({
+        exists: false,
+        stdout: '',
+        stderr: '',
+        error: 'temporary error',
+      });
+    } else if (failure === 'role assignment') {
+      vi.mocked(createNamespaceRoleAssignment).mockResolvedValueOnce({
+        success: false,
+        stdout: '',
+        stderr: '',
+        error: 'temporary error',
+      });
+    } else if (failure === 'access verification') {
+      vi.mocked(verifyNamespaceAccess).mockResolvedValueOnce({
+        success: false,
+        hasAccess: false,
+        stdout: '',
+        stderr: '',
+        error: 'temporary error',
+      });
+    } else if (failure === 'final verification') {
+      vi.mocked(checkNamespaceExists)
+        .mockResolvedValueOnce({ exists: true, stdout: '', stderr: '' })
+        .mockResolvedValueOnce({ exists: false, stdout: '', stderr: '', error: 'temporary error' });
+    } else {
+      vi.mocked(createNamespaceRoleAssignment).mockReturnValueOnce(new Promise(() => {}));
+    }
+    const { result } = renderHook(() => useCreateAKSProjectWizard());
+    await act(async () => {
+      const submission = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(failure === 'role timeout' ? 600_100 : 7000);
+      await submission;
+    });
+    expect(result.current.creationError).toBeTruthy();
+    expect(result.current.showSuccessDialog).toBe(false);
+    const previousRoles = vi.mocked(createNamespaceRoleAssignment).mock.calls.length;
+    const previousChecks = vi.mocked(checkNamespaceExists).mock.calls.length;
+    await act(async () => {
+      const submission = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(7000);
+      await submission;
+    });
+    expect(createManagedNamespace).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(createNamespaceRoleAssignment).mock.calls.length).toBe(previousRoles + 3);
+    expect(vi.mocked(checkNamespaceExists).mock.calls.length).toBe(previousChecks + 2);
+    expect(result.current.creationError).toBeNull();
+    expect(result.current.showSuccessDialog).toBe(true);
+  });
+
+  it.each(
+    (['accepted', 'completed'] as const).flatMap(stage =>
+      (
+        [
+          'projectName',
+          'resourceGroup',
+          'cluster',
+          'subscription',
+          'cpuRequest',
+          'cpuLimit',
+          'memoryRequest',
+          'memoryLimit',
+          'ingress',
+          'egress',
+        ] as const
+      ).map(field => ({ stage, field }))
+    )
+  )('does not reuse $stage creation after $field changes', async ({ stage, field }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const formData: ReturnType<typeof useFormData>['formData'] = {
+      ...defaultFormData,
+      subscription: 'sub-123',
+      resourceGroup: 'rg',
+      cluster: 'aks',
+      ingress: 'AllowAll',
+      egress: 'AllowAll',
+    };
+    vi.mocked(useFormData).mockReturnValue({
+      formData,
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    const waitForCompletion = vi
+      .fn<ManagedNamespaceCreation['waitForCompletion']>()
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockImplementationOnce(async options => {
+        if (stage === 'accepted') options.onAccepted?.({ waitForCompletion });
+        return {
+          success: stage === 'completed',
+          stdout: '',
+          stderr: '',
+          error: 'poll unavailable',
+        };
+      })
+      .mockResolvedValue({ success: false, stdout: '', stderr: '', error: 'already exists' });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: false, stdout: '', stderr: '', error: 'temporary error' });
+    const { result, rerender } = renderHook(() => useCreateAKSProjectWizard());
+    await act(async () => {
+      const submission = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(5000);
+      await submission;
+    });
+    expect(result.current.creationError).toBeTruthy();
+    if (
+      field === 'cpuLimit' ||
+      field === 'cpuRequest' ||
+      field === 'memoryLimit' ||
+      field === 'memoryRequest'
+    )
+      formData[field] += 100;
+    else if (field === 'ingress' || field === 'egress') formData[field] = 'DenyAll';
+    else formData[field] = field === 'subscription' ? 'sub-456' : 'different';
+    rerender();
+    await act(async () => {
+      await result.current.handleSubmit();
+    });
+    expect(createManagedNamespace).toHaveBeenCalledTimes(2);
+    expect(waitForCompletion).not.toHaveBeenCalled();
+    expect(result.current.creationError).toContain('already exists');
+    expect(result.current.showSuccessDialog).toBe(false);
+  });
+
+  it('retries creation when the previous create was not confirmed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockResolvedValueOnce({ success: false, stdout: '', stderr: '', error: 'temporary error' })
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    const { result } = renderHook(() => useCreateAKSProjectWizard());
+    await act(async () => {
+      await result.current.handleSubmit();
+    });
+    expect(result.current.creationError).toBeTruthy();
+    await act(async () => {
+      const submission = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(7000);
+      await submission;
+    });
+    expect(createManagedNamespace).toHaveBeenCalledTimes(2);
+    expect(result.current.showSuccessDialog).toBe(true);
+  });
 
   it('handleSubmit error path: sets creationError when createManagedNamespace fails', async () => {
     vi.mocked(createManagedNamespace).mockResolvedValue({

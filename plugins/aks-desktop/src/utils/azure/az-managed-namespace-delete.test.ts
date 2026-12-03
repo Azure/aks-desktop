@@ -51,7 +51,7 @@ describe('managed namespace REST deletion', () => {
   ])('rejects invalid namespace %j before transport or authentication', async namespaceName => {
     expect(await deleteManagedNamespace({ ...options, namespaceName })).toMatchObject({
       success: false,
-      error: expect.stringContaining('Invalid Kubernetes namespace name'),
+      error: expect.stringContaining('The namespace name must be a Kubernetes DNS label.'),
     });
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
@@ -71,15 +71,34 @@ describe('managed namespace REST deletion', () => {
   );
 
   test.each([
-    { resourceGroup: '..' },
-    { clusterName: '..' },
-    { resourceGroup: '.' },
-    { clusterName: '../aks' },
+    ...['', ' ', '.', '..', '../aks', 'bad/name', 'bad\\name'].flatMap(value => [
+      { resourceGroup: value },
+      { clusterName: value },
+    ]),
+    { subscriptionId: '' },
+    { subscriptionId: 'not-a-guid' },
   ])('also rejects unsafe ARM parent coordinates %j', async coordinates => {
     expect(await deleteManagedNamespace({ ...options, ...coordinates })).toMatchObject({
       success: false,
     });
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  test('encodes the shared namespace URL while preserving injected transport overrides', async () => {
+    mocks.fetch.mockResolvedValueOnce(absent());
+    expect(
+      await deleteManagedNamespace({
+        ...options,
+        resourceGroup: 'my group',
+        clusterName: 'aks#test',
+        endpoint: 'https://arm.example.test',
+        scope: 'https://tokens.example.test/.default',
+      })
+    ).toMatchObject({ success: true });
+    expect(String(mocks.fetch.mock.calls[0][0])).toBe(
+      `https://arm.example.test/subscriptions/${options.subscriptionId}/resourceGroups/my%20group/providers/Microsoft.ContainerService/managedClusters/aks%23test/managedNamespaces/project?api-version=2026-01-01`
+    );
+    expect(mocks.fetch.mock.calls[0][1].method).toBe('DELETE');
   });
 
   test('treats a known absent resource as idempotently deleted', async () => {
