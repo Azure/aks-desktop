@@ -193,7 +193,7 @@ To inspect the result in AKS desktop:
 
 1. Open the Project, then open **Resources**.
 1. Open **Workloads** to find the model workload and Pods, and **Network** to find its Services.
-1. Open **Custom Resources** > **Instances** in the cluster sidebar to inspect the `ModelDeployment` and `InferencePool`. Open **Gateway (beta)** > **HTTP Routes** to inspect the generated route. Set the namespace filter to your Project when needed.
+1. Open **Custom Resources** > **Instances** in the cluster sidebar to inspect the `ModelDeployment` and `InferencePool`. To inspect the generated route, open **Custom Resources** > **Instances** > **gateway.networking.k8s.io** > **HTTPRoute**. In AKS desktop v0.11.0, the dedicated **Gateway (beta)** > **HTTP Routes** view failed to load, while the custom-resource path showed the route and its Project namespace. Set the namespace filter to your Project when needed.
 
 Wait for the `ModelDeployment` to become ready and for the generated route to reference a non-empty model name. The command-line fallback is:
 
@@ -250,7 +250,7 @@ If chat returns an authorization error, check the user's Kubernetes permissions,
 
 AKS desktop can show the core Kubernetes resources in the Project, including the model workload, endpoint picker, Services, ConfigMaps, NetworkPolicies, `LimitRange`, and `ResourceQuota`.
 
-Some AI Runway resources are custom resources. AKS desktop does not list or count `ModelDeployment`, `Workspace`, or `InferencePool` in the Project views today. Open them from **Custom Resources** > **Instances** in the cluster sidebar. `HTTPRoute` is not included in the Project resource list, but Headlamp has a **Gateway (beta)** > **HTTP Routes** view for it. The Project map also might not draw ownership edges for these custom resources, and it does not include the Gateway when the Gateway is in another namespace.
+Some AI Runway resources are custom resources. AKS desktop does not list or count `ModelDeployment`, `Workspace`, or `InferencePool` in the Project views today. Open them from **Custom Resources** > **Instances** in the cluster sidebar. `HTTPRoute` is not included in the Project resource list. In AKS desktop v0.11.0, use **Custom Resources** > **Instances** > **gateway.networking.k8s.io** > **HTTPRoute**; the dedicated **Gateway (beta)** > **HTTP Routes** view failed to load during the live walkthrough. The Project map also might not draw ownership edges for these custom resources, and it does not include the Gateway when the Gateway is in another namespace.
 
 The Project Logs and Metrics views currently list Deployments, so a model implemented as a StatefulSet may not be selectable there. AI Runway's dashboard provides deployment details, logs, and its own chat panel.
 
@@ -264,4 +264,4 @@ The Project Logs and Metrics views currently list Deployments, so a model implem
 - **A Project update changes the policy or quota setup**: Verify the user-added `LimitRange` and NetworkPolicies after the update. Managed-namespace update preservation is not yet verified here.
 - **A different AI Runway release is installed**: Check the upstream [`versions.env`](https://github.com/ai-runway/airunway/blob/v0.8.0/versions.env) and generated resource behavior again. The KAITO llama.cpp requests-only finding and resource snippets in this page were checked against `v0.8.0`.
 
-This guide was validated by parsing the YAML examples and comparing the behavior with AI Runway v0.8.0 source. It was not run against a live AKS cluster.
+The UI-first walkthrough was run on a live AKS cluster with AKS desktop v0.11.0 and AI Runway v0.8.0. It created a Project, applied the `LimitRange`, NetworkPolicies, and `ModelDeployment`, found the generated resources, signed in through the dashboard, and completed a model chat. The YAML examples parsed successfully, and each documented `kubectl` fallback was also tried.
