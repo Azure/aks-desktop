@@ -21,7 +21,7 @@ These addons and settings are optional but strongly recommended. Without them, s
 
 | Feature | What it enables in AKS desktop | Can be enabled after cluster creation? | How to enable |
 | --- | --- | --- | --- |
-| **Network policy engine** (Cilium recommended) | Ingress and egress network policies on managed namespaces. Without a network policy engine, policies are silently ignored. | **No** -- must be set at cluster creation. | `--network-plugin azure --network-policy cilium` |
+| **Network policy engine** (Cilium recommended) | Ingress and egress network policies on managed namespaces. Without a network policy engine, policies are silently ignored. | **No** -- must be set at cluster creation. | `--network-plugin azure --network-dataplane cilium --network-policy cilium` |
 | **Azure Monitor Metrics** (Managed Prometheus) | Metrics tab (CPU, memory, and request-rate charts) and the Scaling chart (CPU %). | Yes | `az aks update -g <rg> -n <cluster> --enable-azure-monitor-metrics` |
 | **Managed Grafana** | Visualization for metrics dashboards. | Yes | Enabled alongside Azure Monitor Metrics when using the Azure Portal. Via CLI, link a Grafana workspace with `--enable-azure-monitor-metrics --azure-monitor-workspace-resource-id <id>`. |
 | **KEDA** | Kubernetes Event-Driven Autoscaling in the Scaling tab. | Yes | `az aks update -g <rg> -n <cluster> --enable-keda` |
@@ -54,6 +54,7 @@ az aks create \
   --enable-aad \
   --enable-azure-rbac \
   --network-plugin azure \
+  --network-dataplane cilium \
   --network-policy cilium \
   --enable-azure-monitor-metrics \
   --enable-keda \
@@ -66,7 +67,7 @@ Replace `<resource-group>`, `<cluster-name>`, and `<location>` with your own val
 
 ## Enabling features on an existing cluster
 
-Some features can be added to an existing cluster after creation. However, the **network policy engine cannot be changed after cluster creation**. If your cluster was created without a network policy engine, you must create a new cluster with the `--network-policy cilium` flag for full network policy support.
+Some features can be added to an existing cluster after creation. However, the **network policy engine cannot be changed after cluster creation**. If your cluster was created without a network policy engine, you must create a new cluster with the `--network-dataplane cilium` and `--network-policy cilium` flags for full network policy support.
 
 ### Enable Azure Monitor Metrics (Managed Prometheus)
 
