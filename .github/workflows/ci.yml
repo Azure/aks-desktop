@@ -295,8 +295,8 @@ jobs:
             fi
           done
 
-          # Also trigger translations if Localize/ changed directly
-          if printf '%s\n' "$changed_files" | grep -q '^Localize/'; then
+          # Release plugin pins live in package.json, not under plugins/.
+          if printf '%s\n' "$changed_files" | grep -qE '^(Localize/|package\.json$)'; then
             has_translation_plugins=true
           fi
 
@@ -459,8 +459,10 @@ jobs:
         run: npm run i18n
 
       - name: Generate English locale (plugin-catalog)
-        working-directory: plugins/plugin-catalog
-        run: npm run i18n
+        run: |
+          if jq -e 'any(.headlamp.plugins[]; .name == "plugin-catalog" and has("source"))' package.json >/dev/null; then
+            npm --prefix plugins/plugin-catalog run i18n
+          fi
 
       - name: Test translation manager
         run: npm run test:i18n
