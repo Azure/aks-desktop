@@ -906,5 +906,6 @@
   "Reusing the saved managed identity. No replacement identity will be created.": "",
   "Saved managed identity": "",
   "The saved managed identity and its permissions will be revalidated for this pipeline.": "",
-  "Checking container registry permissions...": ""
+  "Checking container registry permissions...": "",
+  "Projects": ""
 }
