@@ -50,7 +50,6 @@ import TelemetrySettings from './components/PluginSettings/TelemetrySettings';
 import { isTelemetryEnabled } from './components/PluginSettings/telemetrySettingsStore';
 import { privateClusterPreOpenHook } from './components/PrivateCluster/privateClusterPreOpen';
 import PrivateClusterStatus from './components/PrivateCluster/PrivateClusterStatus';
-import PrivateClusterTranslations from './components/PrivateCluster/PrivateClusterTranslations';
 import ScalingCard from './components/Scaling/ScalingCard';
 import ScalingTab from './components/Scaling/ScalingTab';
 import TelemetryBoot from './components/TelemetryBoot';
@@ -358,15 +357,12 @@ if (Headlamp.isRunningAsApp()) {
   registerClusterProviderDialog(AksHybridEdgeProxyStartDialog);
   registerClusterProviderPreOpen(aksHybridEdgePreOpenHook);
 
-  // Private AKS clusters: a lock and "Private cluster" in the Home status cell,
-  // and a clear message instead of a generic connection error when the API
-  // server can't be reached from this network. The status returns null for
-  // every other cluster, so their rows keep Headlamp's own status. The pre-open
-  // hook runs after the AKS Hybrid & Edge hook and leaves those clusters alone.
-  // The app bar action renders nothing; it gives the hook the plugin's translations.
+  // Private AKS clusters: a lock around Headlamp's Home status, with a clearer
+  // label when unavailable, plus a translated pre-open message when the API
+  // server can't be reached from this network. The hook runs after the AKS
+  // Hybrid & Edge hook and leaves those clusters alone.
   registerClusterStatus(PrivateClusterStatus);
   registerClusterProviderPreOpen(privateClusterPreOpenHook);
-  registerAppBarAction(() => <PrivateClusterTranslations />);
 
   // Project details tabs wrap in TelemetryErrorBoundary, which reports
   // through the telemetry chokepoint. Telemetry is only booted in the

@@ -20,8 +20,16 @@ const PRIVATE_SERVER = 'https://aks-1-dns-abc123.4f1c.privatelink.eastus.azmk8s.
  * Calls the status callback as a plain function inside its own component, the
  * way Headlamp's cluster table runs registered status callbacks.
  */
-function StatusCell({ cluster }: { cluster: { name: string; server?: string } }) {
-  return PrivateClusterStatus({ cluster, error: null });
+function StatusCell({
+  cluster,
+  error = null,
+  defaultStatus = <span>Headlamp status</span>,
+}: {
+  cluster: { name: string; server?: string };
+  error?: { status?: number } | null;
+  defaultStatus?: React.ReactNode;
+}) {
+  return PrivateClusterStatus({ cluster, error, defaultStatus });
 }
 
 afterEach(() => {
@@ -68,26 +76,70 @@ describe('PrivateClusterStatus', () => {
     expect(result.current).toBeNull();
   });
 
-  test('marks a cluster whose stored fact is private', () => {
+  test('wraps Headlamp status for a reachable private cluster', () => {
     setClusterSettings('aks-1', { privateApiServer: true });
-    render(<StatusCell cluster={{ name: 'aks-1', server: PUBLIC_SERVER }} />);
-    expect(screen.getByText('Private cluster')).toBeInTheDocument();
+    render(
+      <StatusCell
+        cluster={{ name: 'aks-1', server: PUBLIC_SERVER }}
+        defaultStatus={<span>Active</span>}
+      />
+    );
+    expect(screen.getByTestId('private-cluster-lock')).toBeInTheDocument();
+    expect(screen.getByText('Active')).toBeInTheDocument();
+    expect(screen.queryByText('Private cluster')).not.toBeInTheDocument();
+  });
+
+  test('keeps Headlamp Connect for an unconnected private cluster', () => {
+    render(
+      <StatusCell
+        cluster={{ name: 'manual-1', server: PRIVATE_SERVER }}
+        error={undefined}
+        defaultStatus={<button>Connect</button>}
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument();
     expect(screen.getByTestId('private-cluster-lock')).toBeInTheDocument();
   });
 
-  test('marks a privatelink cluster without Azure metadata', () => {
-    render(<StatusCell cluster={{ name: 'manual-1', server: PRIVATE_SERVER }} />);
+  test.each([401, 403, 503])('keeps Headlamp status for a %s response', status => {
+    render(
+      <StatusCell
+        cluster={{ name: 'manual-1', server: PRIVATE_SERVER }}
+        error={{ status }}
+        defaultStatus={<span>Authentication required</span>}
+      />
+    );
+    expect(screen.getByText('Authentication required')).toBeInTheDocument();
+    expect(screen.queryByText('Private cluster')).not.toBeInTheDocument();
+  });
+
+  test('labels an unavailable private cluster instead of replacing it with unavailable text', () => {
+    render(
+      <StatusCell
+        cluster={{ name: 'manual-1', server: PRIVATE_SERVER }}
+        error={{ status: 502 }}
+        defaultStatus={<span>Unavailable</span>}
+      />
+    );
     expect(screen.getByText('Private cluster')).toBeInTheDocument();
+    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument();
+    expect(screen.getByTestId('private-cluster-lock')).toBeInTheDocument();
   });
 
   test('shows and hides the marker when the settings store changes, without reload', () => {
-    render(<StatusCell cluster={{ name: 'aks-1', server: PUBLIC_SERVER }} />);
-    expect(screen.queryByText('Private cluster')).not.toBeInTheDocument();
+    render(
+      <StatusCell
+        cluster={{ name: 'aks-1', server: PUBLIC_SERVER }}
+        defaultStatus={<span>Active</span>}
+      />
+    );
+    expect(screen.queryByTestId('private-cluster-lock')).not.toBeInTheDocument();
 
     act(() => setPrivateApiServerFact('aks-1', true));
-    expect(screen.getByText('Private cluster')).toBeInTheDocument();
+    expect(screen.getByTestId('private-cluster-lock')).toBeInTheDocument();
+    expect(screen.getByText('Active')).toBeInTheDocument();
 
     act(() => setPrivateApiServerFact('aks-1', false));
-    expect(screen.queryByText('Private cluster')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('private-cluster-lock')).not.toBeInTheDocument();
   });
 });

@@ -63,7 +63,7 @@ export async function privateClusterPreOpenHook({
     }
   }
   if (isPrivate) {
-    throw new Error(privateClusterUnreachableMessage(cluster));
+    throw new Error(await privateClusterUnreachableMessage(cluster));
   }
 }
 

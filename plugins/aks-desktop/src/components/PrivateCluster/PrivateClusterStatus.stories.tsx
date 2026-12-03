@@ -12,9 +12,11 @@ export default {
 /** Calls the status the way Headlamp's cluster table does: as a plain function. */
 function StatusCell({ name, server }: { name: string; server: string }) {
   return (
-    PrivateClusterStatus({ cluster: { name, server }, error: null }) ?? (
-      <span>(Headlamp status)</span>
-    )
+    PrivateClusterStatus({
+      cluster: { name, server },
+      error: null,
+      defaultStatus: <span>Active</span>,
+    }) ?? <span>(Headlamp status)</span>
   );
 }
 
