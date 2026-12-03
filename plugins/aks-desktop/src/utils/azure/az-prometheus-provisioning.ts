@@ -9,6 +9,12 @@
 
 import { getErrorMessage, isValidGuid } from './az-cli-core';
 import { getAzureCloudEndpoints } from './az-cloud';
+import {
+  buildClusterPutBody,
+  type ManagedClusterResource,
+  requireClusterETag,
+  TERMINAL_FAILURE_STATES,
+} from './az-cluster-update';
 import { type AddonKey } from './az-clusters';
 import {
   ARM_ENDPOINT,
@@ -88,18 +94,10 @@ interface OperationStatus {
   properties?: {
     provisioningState?: string;
     error?: { code?: string; message?: string };
+    status?: {
+      provisioningError?: { code?: string; message?: string };
+    };
   };
-}
-
-interface ManagedClusterResource {
-  id?: string;
-  name?: string;
-  type?: string;
-  eTag?: string;
-  location?: string;
-  systemData?: unknown;
-  properties?: Record<string, unknown>;
-  [key: string]: unknown;
 }
 
 function isNotFound(error: unknown): boolean {
@@ -169,7 +167,6 @@ const IN_PROGRESS_PROVISIONING_STATES = new Set([
   'running',
   'deleting',
 ]);
-const TERMINAL_FAILURE_STATES = new Set(['failed', 'canceled', 'cancelled']);
 
 async function pollOperationUntilComplete(
   request: Omit<AzRequestOptions, 'url'> & { apiVersion: string },
@@ -547,100 +544,6 @@ async function provisionPrometheusArtifacts(
   }
 }
 
-const READONLY_CLUSTER_PROPERTIES = [
-  'provisioningState',
-  'powerState',
-  'fqdn',
-  'privateFQDN',
-  'azurePortalFQDN',
-  'currentKubernetesVersion',
-  'maxAgentPools',
-  'resourceUID',
-];
-
-const READONLY_AGENT_POOL_PROPERTIES = [
-  'provisioningState',
-  'powerState',
-  'currentOrchestratorVersion',
-  'nodeImageVersion',
-  'eTag',
-];
-
-function buildClusterPutBody(
-  cluster: ManagedClusterResource,
-  addons: AddonKey[]
-): { body: Record<string, unknown>; alreadySatisfied: boolean } {
-  const properties: Record<string, unknown> = { ...(cluster.properties ?? {}) };
-  for (const key of READONLY_CLUSTER_PROPERTIES) {
-    delete properties[key];
-  }
-  if (Array.isArray(properties.agentPoolProfiles)) {
-    properties.agentPoolProfiles = properties.agentPoolProfiles.map(pool => {
-      if (!pool || typeof pool !== 'object') return pool;
-      const cleanPool = { ...(pool as Record<string, unknown>) };
-      for (const key of READONLY_AGENT_POOL_PROPERTIES) {
-        delete cleanPool[key];
-      }
-      return cleanPool;
-    });
-  }
-
-  const wantsPrometheus = addons.includes('azure-monitor-metrics');
-  const existingMonitor = (properties.azureMonitorProfile ?? {}) as Record<string, unknown>;
-  const existingMetrics = (existingMonitor.metrics ?? {}) as Record<string, unknown>;
-  const alreadyPrometheusEnabled = existingMetrics.enabled === true;
-
-  if (wantsPrometheus) {
-    properties.azureMonitorProfile = {
-      ...existingMonitor,
-      metrics: {
-        ...existingMetrics,
-        enabled: true,
-        kubeStateMetrics: existingMetrics.kubeStateMetrics ?? {
-          metricLabelsAllowlist: '',
-          metricAnnotationsAllowList: '',
-        },
-      },
-    };
-  }
-
-  const wantsKeda = addons.includes('keda');
-  const wantsVpa = addons.includes('vpa');
-  if (wantsKeda || wantsVpa) {
-    const existingAutoScaler = (properties.workloadAutoScalerProfile ?? {}) as Record<
-      string,
-      unknown
-    >;
-    properties.workloadAutoScalerProfile = {
-      ...existingAutoScaler,
-      ...(wantsKeda && {
-        keda: {
-          ...((existingAutoScaler.keda as Record<string, unknown> | undefined) ?? {}),
-          enabled: true,
-        },
-      }),
-      ...(wantsVpa && {
-        verticalPodAutoscaler: {
-          ...((existingAutoScaler.verticalPodAutoscaler as Record<string, unknown> | undefined) ??
-            {}),
-          enabled: true,
-        },
-      }),
-    };
-  }
-
-  const body: Record<string, unknown> = { ...cluster, properties };
-  delete body.id;
-  delete body.name;
-  delete body.type;
-  delete body.systemData;
-
-  return {
-    body,
-    alreadySatisfied: wantsPrometheus && alreadyPrometheusEnabled && !wantsKeda && !wantsVpa,
-  };
-}
-
 /**
  * Enables one or more cluster addons (`azure-monitor-metrics`, `keda`, `vpa`) via ARM REST.
  * For `azure-monitor-metrics`, registers required providers, creates/reuses the default
@@ -694,17 +597,27 @@ export async function enableClusterAddonsViaRest(
       `/providers/Microsoft.ContainerService/managedClusters/${encodeURIComponent(clusterName)}`;
 
     const readCluster = async (): Promise<ManagedClusterResource> => {
-      const data = await azRequest<ManagedClusterResource>({
+      const response = await azRequestRaw<ManagedClusterResource>({
         ...baseRequest,
         url: clusterUrl,
         apiVersion: AKS_API_VERSION,
       });
+      const data = response.data;
       if (!data?.location || !data.properties || typeof data.properties !== 'object') {
         throw new AzureRequestError(
           'Managed AKS cluster response is missing location or properties'
         );
       }
-      return data;
+      const state = String(data.properties.provisioningState ?? '').toLowerCase();
+      if (state === 'deleting') {
+        throw new AzureRequestError('Cannot enable addons while the cluster is being deleted');
+      }
+      if (state === 'canceling' || state === 'cancelling') {
+        throw new AzureRequestError(
+          'Cannot enable addons while the cluster is canceling an operation. Retry after cancellation completes.'
+        );
+      }
+      return { ...data, eTag: response.headers.get('etag') ?? data.eTag };
     };
 
     let cluster = await readCluster();
@@ -715,6 +628,7 @@ export async function enableClusterAddonsViaRest(
     const alreadyPrometheusEnabled = initialMetrics.enabled === true;
 
     if (wantsPrometheus && !alreadyPrometheusEnabled) {
+      requireClusterETag(cluster);
       await provisionPrometheusArtifacts(
         subscriptionId,
         resourceGroup,
@@ -731,20 +645,47 @@ export async function enableClusterAddonsViaRest(
       if (alreadySatisfied) {
         return { success: true };
       }
+      const eTag = requireClusterETag(cluster);
 
       try {
-        await azRequestRaw({
+        const response = await azRequestRaw<OperationStatus>({
           ...baseRequest,
           url: clusterUrl,
           apiVersion: AKS_API_VERSION,
           method: 'PUT',
           maxRetries: 0,
+          ifMatch: eTag,
           body,
         });
+        const state = response.data?.properties?.provisioningState?.toLowerCase();
+        if (state && TERMINAL_FAILURE_STATES.has(state)) {
+          const error = response.data?.properties?.status?.provisioningError;
+          const message =
+            error?.message ||
+            `Cluster update ended in ${response.data?.properties?.provisioningState}`;
+          throw new AzureRequestError([error?.code, message].filter(Boolean).join(': '), {
+            code: error?.code,
+          });
+        }
         return { success: true };
       } catch (putError) {
         if (attempt === 0 && putError instanceof AzureRequestError && putError.status === 412) {
+          const previousMonitor = cluster.properties?.azureMonitorProfile as
+            | { metrics?: { enabled?: boolean } }
+            | undefined;
           cluster = await readCluster();
+          const monitor = cluster.properties?.azureMonitorProfile as
+            | { metrics?: { enabled?: boolean } }
+            | undefined;
+          if (
+            wantsPrometheus &&
+            previousMonitor?.metrics?.enabled === true &&
+            monitor?.metrics?.enabled !== true
+          ) {
+            throw new AzureRequestError(
+              'Prometheus is disabled after a concurrent cluster update. Retry addon enablement to restore monitoring resources.'
+            );
+          }
           continue;
         }
         throw putError;
