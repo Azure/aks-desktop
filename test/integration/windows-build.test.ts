@@ -48,6 +48,13 @@ test('PR and scheduled builds validate Windows ARM64 on a native runner', () => 
   assert.match(scheduled, /run: npm run test:distribution/);
 });
 
+test('PR application builds use the workflow event commit on every platform', () => {
+  const build = workflowJob(workflow('ci.yml'), 'application-build');
+  const checkout = workflowStep(build, 'Checkout code');
+  assert.match(checkout, /ref: \$\{\{ github\.sha \}\}/);
+  assert.doesNotMatch(checkout, /github\.event\.pull_request\.head|matrix\./);
+});
+
 test('scheduled Windows cache writes use the workflow event commit', () => {
   const contents = workflow('build-app-win.yml');
   const build = workflowJob(contents, 'build');
@@ -231,8 +238,6 @@ test('Dependabot covers the shared plugin and Headlamp cache actions', () => {
 
 test('PR CI verifies patch contracts before assembly and uploads the native ARM64 installer', () => {
   const applicationBuild = workflowJob(workflow('ci.yml'), 'application-build');
-  const checkout = workflowStep(applicationBuild, 'Checkout code');
-  assert.match(checkout, /ref: \$\{\{ matrix\.runner == 'windows-11-arm' && github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
   const upload = workflowStep(applicationBuild, 'Upload Windows ARM64 installer');
   assert.match(upload, /if: github\.event_name == 'pull_request' && runner\.os == 'Windows' && runner\.arch == 'ARM64'/);
   assert.match(upload, /uses: actions\/upload-artifact@[a-f0-9]{40}/);

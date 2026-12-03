@@ -48,9 +48,13 @@ Both Windows installers are required before ESRP signing and verification, then
 published together in the `aks-desktop-signed` ADO pipeline artifact. This pipeline
 does not attach assets to a GitHub Release. No new dependency is needed before `ci`.
 
-PR CI retains the unsigned ARM64 installer in `aks-desktop-win-arm64` for seven
-days. An ARM64 owner must still validate installation, normal application startup
-and uninstallation.
+PR application builds check out the workflow event's `github.sha` on every
+platform, including Windows ARM64. For pull requests this is the test merge
+commit, not the bare PR head, so local cache actions and build helpers match the
+workflow even when the PR branch predates them.
+PR CI retains the unsigned ARM64 installer from that merge commit in
+`aks-desktop-win-arm64` for seven days. An ARM64 owner must still validate
+installation, normal application startup and uninstallation.
 
 ## Native Windows ARM64 performance
 
