@@ -14,6 +14,9 @@ Before you begin, make sure you have:
 - Permission to install cluster-scoped components and CRDs. A cluster operator normally installs AI Runway, KAITO, Gateway API, the inference extension, and the gateway implementation. A Project user deploys the model inside the Project.
 - AI Runway v0.8.0, its controller and dashboard, the KAITO provider, KAITO `0.10.0`, and a gateway that supports the inference extension. Follow AI Runway's [v0.8.0 deployment guide](https://github.com/ai-runway/airunway/blob/v0.8.0/deploy/README.md) and [gateway guide](https://github.com/ai-runway/airunway/blob/v0.8.0/docs/gateway.md).
 
+> [!IMPORTANT]
+> The v0.8.0 Istio gateway setup creates a LoadBalancer, and the sample gateway has no inference authentication or authorization by default. The dashboard's sign-in does not protect the gateway's model endpoint. Before setting `gateway.enabled: true`, keep the gateway private or otherwise restrict its clients and add gateway authentication and authorization. Verify that protection at the gateway, not through Project access or dashboard login.
+
 Selecting the v0.8.0 Git tag alone does not pin the running components. The checked-in AI Runway manifests use `latest`, so replace those component images with `ghcr.io/ai-runway/airunway/<component>:0.8.0` (or immutable digests for the same release). Use the versioned Gateway API, Gateway API Inference Extension, Istio, and KAITO artifacts named in `versions.env`; do not substitute the `latest` Gateway API manifest. See the [v0.8.0 release notes](https://github.com/ai-runway/airunway/releases/tag/v0.8.0) for the image and three-phase controller installation requirements.
 
 The AI Runway dashboard is installed outside the Project, typically in `airunway-system`. The Project contains the model's `ModelDeployment` and the resources the operators create for it.
@@ -54,7 +57,9 @@ spec:
         memory: 2Gi
 ```
 
-Save the manifest as `limitrange.yaml`, replace `<project>`, and apply it before you deploy a model:
+Replace `<project>` with the Project namespace. In AKS desktop, select the cluster and select **Create** in the sidebar. Paste the manifest into the **Editor** tab of the **Create / Apply** panel, then select **Apply** before you deploy a model.
+
+As a command-line fallback, save the manifest as `limitrange.yaml` and apply it:
 
 ```bash
 kubectl apply -f limitrange.yaml
@@ -77,7 +82,7 @@ Replace `<gateway-namespace>` with the namespace that contains the Gateway resou
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-inference-gateway
+  name: allow-airunway-ingress
   namespace: <project>
 spec:
   podSelector: {}
@@ -93,9 +98,20 @@ spec:
           port: 5000
         - protocol: TCP
           port: 9002
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: airunway-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: airunway
+              app.kubernetes.io/component: controller
+      ports:
+        - protocol: TCP
+          port: 5000
 ```
 
-The Gateway reaches the llama.cpp model on port 5000 and the endpoint picker on its default port 9002. Without this policy, a request through the Gateway can time out even while the model pods are running. The example is scoped to the ports used by this guide, but still admits matching traffic from every pod in the Gateway namespace. If that namespace contains unrelated pods, have the gateway operator add a pod selector for the actual data-plane pods.
+The Gateway reaches the llama.cpp model on port 5000 and the endpoint picker on its default port 9002. The AI Runway controller also probes the model's `/v1/models` endpoint on port 5000 to discover the model name used by the generated `HTTPRoute`; its request comes from the controller Pod in `airunway-system`. Without either source, gateway discovery or routing can fail even while the model Pods are running. The example is scoped to the ports used by this guide, but still admits matching gateway traffic from every Pod in the Gateway namespace. If that namespace contains unrelated Pods, have the gateway operator add a Pod selector for the actual data-plane Pods.
 
 ### Allow the API server proxy used by the dashboard chat
 
@@ -127,14 +143,16 @@ The namespace selector and pod selector are in the same `from` entry. Together, 
 > [!NOTE]
 > This policy targets clusters that route API server proxy traffic through `konnectivity-agent`. The source and labels for API Server VNet Integration haven't been verified for this guide. If your cluster uses VNet Integration, ask the cluster operator to identify the proxy source and adapt this policy before relying on the dashboard chat.
 
-Save the two manifests as `allow-inference-gateway.yaml` and `allow-api-server-proxy.yaml`, replace their placeholders, and apply them with `kubectl` or AKS desktop's resource editor (**Create / Apply**):
+Replace the placeholders in both manifests. In AKS desktop, select **Create** in the sidebar and apply each manifest from the **Editor** tab in the **Create / Apply** panel.
+
+As a command-line fallback, save them as `allow-airunway-ingress.yaml` and `allow-api-server-proxy.yaml` and apply them:
 
 ```bash
-kubectl apply -f allow-inference-gateway.yaml
+kubectl apply -f allow-airunway-ingress.yaml
 kubectl apply -f allow-api-server-proxy.yaml
 ```
 
-After an Info tab update, check that the Project still has the added `LimitRange` and NetworkPolicies and reapply them if needed. Whether AKS preserves user-added policy and quota resources during managed-namespace updates has not been verified in this guide.
+After an Info tab update, open the Project's **Resources** tab and verify the **Configuration** and **Network** categories still show the added `LimitRange` and NetworkPolicies. Reapply any missing resource. Whether AKS preserves user-added policy and quota resources during managed-namespace updates has not been verified in this guide.
 
 ## Deploy a model
 
@@ -161,7 +179,9 @@ spec:
     enabled: true
 ```
 
-Save the manifest as `modeldeployment.yaml`, set your Project namespace, and apply it:
+Replace `<project>` with your Project namespace. In AKS desktop, select **Create** in the sidebar, paste the manifest into the **Editor** tab of the **Create / Apply** panel, and select **Apply**.
+
+As a command-line fallback, save the manifest as `modeldeployment.yaml` and apply it:
 
 ```bash
 PROJECT_NAMESPACE=my-project
@@ -169,7 +189,13 @@ kubectl apply -f modeldeployment.yaml
 kubectl get modeldeployments -n "$PROJECT_NAMESPACE" -w
 ```
 
-Wait for the `ModelDeployment` to become ready, then inspect the operator-created resources:
+To inspect the result in AKS desktop:
+
+1. Open the Project, then open **Resources**.
+1. Open **Workloads** to find the model workload and Pods, and **Network** to find its Services.
+1. Open **Custom Resources** > **Instances** in the cluster sidebar to inspect the `ModelDeployment` and `InferencePool`. Open **Gateway (beta)** > **HTTP Routes** to inspect the generated route. Set the namespace filter to your Project when needed.
+
+Wait for the `ModelDeployment` to become ready and for the generated route to reference a non-empty model name. The command-line fallback is:
 
 ```bash
 PROJECT_NAMESPACE=my-project
@@ -199,7 +225,22 @@ The command-line equivalent is:
 kubectl port-forward -n airunway-system svc/airunway 3001:80
 ```
 
-Open the forwarded URL. If the dashboard shows a login page, run `airunway login` in the terminal or paste an access token as directed by AI Runway.
+Open the forwarded URL. AI Runway v0.8.0 cannot extract a token from an exec-based AKS kubeconfig, including the `az-kubelogin.py` helper that AKS desktop configures, so `airunway login` will not work for that setup. Sign in to the same Azure account with `az login`, then obtain a token for the AKS server:
+
+```bash
+az account get-access-token \
+  --scope 6dae42f8-4368-4678-94ff-3960e28e3630/.default \
+  --query accessToken \
+  --output tsv
+```
+
+On the dashboard login page, select **Paste Token**, paste the token, and select **Login**. Add `--tenant <tenant-id>` to the token command when your Azure CLI session needs an explicit tenant. Treat the token as a secret and do not save it in a file or share it.
+
+If your kubeconfig uses a direct token or a legacy auth-provider token, AI Runway's CLI login can use it. Pass the actual forwarded URL because v0.8.0 otherwise defaults to `http://localhost:3001`:
+
+```bash
+airunway login --server http://localhost:<port>
+```
 
 Select **Deployments**, open the running model, and use **Chat with model**. The chat panel appears for a running deployment that has a frontend Service.
 
@@ -209,15 +250,17 @@ If chat returns an authorization error, check the user's Kubernetes permissions,
 
 AKS desktop can show the core Kubernetes resources in the Project, including the model workload, endpoint picker, Services, ConfigMaps, NetworkPolicies, `LimitRange`, and `ResourceQuota`.
 
-Some AI Runway resources are custom resources. AKS desktop does not list or count `ModelDeployment`, `Workspace`, `InferencePool`, or `HTTPRoute` in the Project views today. Open them from the cluster's **Custom Resources** view instead. The Project map also might not draw ownership edges for these custom resources, and it does not include the Gateway when the Gateway is in another namespace.
+Some AI Runway resources are custom resources. AKS desktop does not list or count `ModelDeployment`, `Workspace`, or `InferencePool` in the Project views today. Open them from **Custom Resources** > **Instances** in the cluster sidebar. `HTTPRoute` is not included in the Project resource list, but Headlamp has a **Gateway (beta)** > **HTTP Routes** view for it. The Project map also might not draw ownership edges for these custom resources, and it does not include the Gateway when the Gateway is in another namespace.
 
 The Project Logs and Metrics views currently list Deployments, so a model implemented as a StatefulSet may not be selectable there. AI Runway's dashboard provides deployment details, logs, and its own chat panel.
 
 ## Troubleshooting and current limits
 
 - **Pods are rejected with `failed quota: defaultresourcequota`**: Apply the `LimitRange`, then compare the resulting requests and limits for every Project container with the quota. Check the model workload's events; the Project overview does not currently flag this rejection.
-- **Gateway requests time out**: Confirm that the Gateway is in the namespace named by `allow-inference-gateway`, that the gateway route is accepted, and that the Project has the policy.
+- **Gateway requests fail to match a model**: Confirm that the `HTTPRoute` has a non-empty model-name match, that the `allow-airunway-ingress` policy exists, and that the AI Runway controller can reach port 5000 from `airunway-system`.
+- **Gateway requests time out**: Confirm that the Gateway is in the namespace named by `allow-airunway-ingress`, that the gateway route is accepted, and that the Project has the policy. Confirm separately that the Gateway's clients are restricted and authenticated.
 - **The dashboard opens but chat returns a 504 proxy error**: Check the `allow-api-server-proxy` policy. On an API Server VNet Integration cluster, the exact proxy source must be confirmed by the cluster operator.
+- **Dashboard login fails on an AKS kubeconfig**: Use the `az account get-access-token` and **Paste Token** flow above. AI Runway v0.8.0's CLI token extraction does not invoke exec credential plugins.
 - **A Project update changes the policy or quota setup**: Verify the user-added `LimitRange` and NetworkPolicies after the update. Managed-namespace update preservation is not yet verified here.
 - **A different AI Runway release is installed**: Check the upstream [`versions.env`](https://github.com/ai-runway/airunway/blob/v0.8.0/versions.env) and generated resource behavior again. The KAITO llama.cpp requests-only finding and resource snippets in this page were checked against `v0.8.0`.
 
