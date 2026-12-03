@@ -21,11 +21,12 @@ import { getWorkflowState, update } from './store';
  *
  * @param left - One target.
  * @param right - The other target.
- * @returns True when the name, Kubernetes version and context name match.
+ * @returns True when the name, distribution, Kubernetes version and context name match.
  */
 function sameTarget(left: LocalTarget, right: LocalTarget): boolean {
   return (
     left.name === right.name &&
+    left.distribution === right.distribution &&
     left.kubernetesVersion === right.kubernetesVersion &&
     left.contextName === right.contextName
   );
