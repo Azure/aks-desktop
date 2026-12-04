@@ -147,9 +147,9 @@ test('AKS command policies retain only current CLI consumers', () => {
     assert.ok(policy, `Missing ${environment} AKS command policy`);
     assert.equal(policy.bundleName, 'aks-desktop');
     const prefixes = [
+      'version',
       'login',
       'logout',
-      'aks',
       'account',
       'cloud',
     ];
@@ -164,13 +164,13 @@ test('AKS command policies retain only current CLI consumers', () => {
     assert.equal(policy.consent, undefined);
     assert.equal(policy.source, environment === 'development' ? 'development' : 'shipped');
     for (const args of [
+      ['version'],
       ['account', 'show', '-o', 'json'],
-      ['aks', 'namespace', 'show'],
     ]) {
       assert.equal(isRunCommandAllowed(policy.grants, 'az', args), true);
       assert.equal(isRunCommandAllowed(policy.approvedCommands, 'az', args), true);
     }
-    assert.equal(isRunCommandAllowed(policy.grants, 'az', ['identity', 'list']), true);
+    assert.equal(isRunCommandAllowed(policy.grants, 'az', ['identity', 'list']), false);
     for (const grants of [policy.grants, policy.approvedCommands]) {
       assert.equal(
         isRunCommandAllowed(grants, 'az', [
@@ -185,8 +185,10 @@ test('AKS command policies retain only current CLI consumers', () => {
       assert.equal(isRunCommandAllowed(grants, 'az', ['cloud', 'register', '--name', 'Other']), false);
       for (const args of [
         [],
-        ['version'],
+        ['--version'],
         ['config', 'set'],
+        ['aks', 'namespace', 'show'],
+        ['identity', 'list'],
         ['extension', 'list'],
         ['graph', 'query'],
         ['rest'],
