@@ -32,6 +32,8 @@ export interface AzRequestOptions {
   body?: unknown;
   /** Entity tag required for a conditional write. */
   ifMatch?: string;
+  /** Additional headers. Authorization and Content-Type cannot be overridden. */
+  headers?: Record<string, string>;
   /** Base URL for relative paths. Defaults to `ARM_ENDPOINT`. */
   endpoint?: string;
   /** Token scope. Defaults to `<request URL origin>/.default`. */
@@ -241,6 +243,11 @@ export function createAzureRequestSignal(signal?: AbortSignal, timeoutMs = DEFAU
  * Credential rejections and the caller/deadline abort reason also propagate.
  */
 export async function azRequestRaw<T>(options: AzRequestOptions): Promise<AzResponse<T>> {
+  for (const name of Object.keys(options.headers ?? {})) {
+    if (['authorization', 'content-type'].includes(name.toLowerCase())) {
+      throw new AzureRequestError(`Azure request header cannot be overridden: ${name}`);
+    }
+  }
   const method = options.method ?? 'GET';
   const url = resolveUrl(options);
   const scope = options.scope ?? `${url.origin}/.default`;
@@ -261,6 +268,7 @@ export async function azRequestRaw<T>(options: AzRequestOptions): Promise<AzResp
       debugLog('[AZ-HTTP]', method, url.origin + url.pathname, `attempt ${attempt + 1}`);
       const headers: Record<string, string> = { Authorization: `Bearer ${accessToken.token}` };
       if (options.ifMatch) headers['If-Match'] = options.ifMatch;
+      Object.assign(headers, options.headers);
       if (options.body !== undefined) headers['Content-Type'] = 'application/json';
 
       let response: Response | undefined;

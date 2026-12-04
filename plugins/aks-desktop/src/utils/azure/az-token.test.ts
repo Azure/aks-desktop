@@ -54,6 +54,38 @@ describe('subscription credentials', () => {
     expect(mocks.execCommand).toHaveBeenCalledTimes(4);
   });
 
+  test('scoped account changes invalidate default and matching tokens only', async () => {
+    const changed = '11111111-2222-3333-4444-555555555555';
+    const unrelated = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const changedCredential = getSubscriptionCredential(changed);
+    const unrelatedCredential = getSubscriptionCredential(unrelated);
+    changedCredential.clearCache();
+    unrelatedCredential.clearCache();
+    mocks.execCommand
+      .mockResolvedValueOnce(cliToken('default-before'))
+      .mockResolvedValueOnce(cliToken('changed-before'))
+      .mockResolvedValueOnce(cliToken('unrelated-before'))
+      .mockResolvedValueOnce(cliToken('default-after'))
+      .mockResolvedValueOnce(cliToken('changed-after'));
+
+    await getAzToken();
+    await changedCredential.getToken(ARM_SCOPE);
+    const unrelatedBefore = await unrelatedCredential.getToken(ARM_SCOPE);
+
+    window.dispatchEvent(
+      new CustomEvent('azure-subscription-account-change', {
+        detail: { subscriptionId: changed },
+      })
+    );
+
+    expect((await getAzToken()).token).toBe('default-after');
+    expect((await changedCredential.getToken(ARM_SCOPE)).token).toBe('changed-after');
+    expect(await unrelatedCredential.getToken(ARM_SCOPE)).toBe(unrelatedBefore);
+    expect(mocks.execCommand).toHaveBeenCalledTimes(5);
+    changedCredential.clearCache();
+    unrelatedCredential.clearCache();
+  });
+
   test('keeps the selected subscription account and validates an explicit tenant without combining selectors', async () => {
     const subscriptionId = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
     const tenantId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
