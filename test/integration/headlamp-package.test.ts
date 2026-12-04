@@ -279,6 +279,39 @@ test('AKS supplies GitHub OAuth identity through its generated product manifest'
   }
 });
 
+test('AKS supplies its Azure OAuth scopes through the generated product manifest', () => {
+  const { createProductTemplate } = require(
+    path.join(PACKAGE_DIR, 'src', 'lib', 'product-manifest.ts')
+  );
+  const { validateBuildManifest } = require(
+    path.join(HEADLAMP_SOURCE_DIR, 'app', 'scripts', 'build-manifest.ts')
+  );
+  const configuration = rootManifest.headlamp.azureOAuth;
+  const publicCloud = configuration.clouds.find(cloud => cloud.name === 'AzureCloud');
+  const chinaCloud = configuration.clouds.find(cloud => cloud.name === 'AzureChinaCloud');
+  const oauthPolicies = rootManifest.headlamp.runCommands.filter(policy => policy.azureOAuth);
+  assert.equal(oauthPolicies.length, 2);
+  assert.deepEqual(
+    new Set(oauthPolicies.map(policy => policy.environment)),
+    new Set(['development', 'production'])
+  );
+  for (const policy of oauthPolicies) {
+    assert.deepEqual(policy.plugins, [{ bundleName: 'aks-desktop', packageName: 'aks-desktop' }]);
+    assert.equal(
+      policy.pluginLocation,
+      policy.environment === 'development' ? 'development' : 'shipped'
+    );
+  }
+  assert.ok(publicCloud);
+  assert.ok(chinaCloud);
+  assert.ok(publicCloud.scopes.includes('https://prometheus.monitor.azure.com/.default'));
+  assert.ok(chinaCloud.scopes.includes('https://prometheus.monitor.azure.cn/.default'));
+  for (const platform of ['linux', 'darwin', 'win32']) {
+    const manifest = validateBuildManifest(createProductTemplate(rootManifest, platform));
+    assert.deepEqual(manifest.azureOAuth, configuration);
+  }
+});
+
 test('the installed host provides the GitHub sign-in, callback and refresh bridge', () => {
   const electronFile = (name: string) => fs.readFileSync(
     path.join(HEADLAMP_SOURCE_DIR, 'app', 'electron', name), 'utf8'
@@ -298,6 +331,28 @@ test('the installed host provides the GitHub sign-in, callback and refresh bridg
   assert.doesNotMatch(provider, /GITHUB_OAUTH_CALLBACK|webContents\.send/);
   assert.doesNotMatch(provider, /Iv23liWWbvrfIrA6WWj5|aks-desktop/);
   assert.doesNotMatch(provider, /secure-storage\.json|safeStorage/);
+});
+
+test('the installed host brokers Azure requests without exposing bearer tokens', () => {
+  const preload = fs.readFileSync(
+    path.join(HEADLAMP_SOURCE_DIR, 'app', 'electron', 'preload.ts'),
+    'utf8'
+  );
+  const provider = fs.readFileSync(
+    path.join(HEADLAMP_SOURCE_DIR, 'app', 'electron', 'azureOAuth.ts'),
+    'utf8'
+  );
+  const facade = fs.readFileSync(
+    path.join(HEADLAMP_SOURCE_DIR, 'frontend', 'src', 'plugin', 'azureOAuth.ts'),
+    'utf8'
+  );
+  assert.match(preload, /azureOAuth:[\s\S]*?request:/);
+  assert.doesNotMatch(preload, /azureOAuth:[\s\S]*?getToken:/);
+  assert.match(provider, /AZURE_OAUTH_REQUEST/);
+  assert.match(provider, /allowedRequestOrigin/);
+  assert.doesNotMatch(provider, /accessToken: token\.token/);
+  assert.match(facade, /requestAzure/);
+  assert.doesNotMatch(facade, /getAzureToken/);
 });
 
 test('source builds use explicit, reviewed install scripts', () => {
@@ -830,23 +885,18 @@ test('AKS product policy owns development and production command grants', () => 
   const productGrants: any[] = policies[0].commands;
   assert.equal(productGrants.some(grant => 'command' in grant), false);
   assert.equal(productGrants.some(grant => 'executable' in grant), false);
-  assert.ok(
-    productGrants.some(
-      grant => grant.tool === 'az' && grant.args[0] === 'identity' && grant.allowTrailingArgs
-    ),
-    'Missing az identity command grant'
-  );
   for (const group of [
     'ad',
+    'aks',
     'alerts-management',
     'config',
     'extension',
     'feature',
     'graph',
     'group',
+    'identity',
     'monitor',
     'rest',
-    'version',
     'vm',
   ]) {
     assert.equal(
