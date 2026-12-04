@@ -87,7 +87,7 @@ export interface UseInfoTabResult {
 /**
  * Manages data fetching, form state, validation, and save logic for the InfoTab component.
  *
- * Fetches managed namespace details from the Azure CLI and pre-populates the networking
+ * Fetches managed namespace details from ARM and pre-populates the networking
  * and compute quota form fields. Provides handlers for form changes and persisting updates.
  *
  * @param project - The project whose first cluster and namespace are used for Azure CLI calls.
@@ -126,7 +126,7 @@ export const useInfoTab = (project: {
     fieldErrors: {},
   });
 
-  // Fetch managed namespace details from Azure CLI
+  // Fetch managed namespace details from ARM.
   useEffect(() => {
     let isMounted = true;
     if (!clusterName || !resourceGroup) {
