@@ -62,7 +62,9 @@ describe('queryPrometheus', () => {
   it('acquires a Prometheus-scoped token and posts URL-encoded query_range parameters', async () => {
     const series = [{ metric: { pod: 'p1' }, values: [[100, '1.5']] }];
     mocks.fetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ status: 'success', data: { result: series } }), { status: 200 })
+      new Response(JSON.stringify({ status: 'success', data: { result: series } }), {
+        status: 200,
+      })
     );
 
     const result = await queryPrometheus(
@@ -277,7 +279,8 @@ describe('queryPrometheus', () => {
     });
     await queryPrometheus('https://prom.example.cn', 'up', 1, 2, 60, 'sub-123');
     expect(requestInMainProcess).toHaveBeenCalledWith(
-      expect.objectContaining({ scope, method: 'POST' })
+      expect.objectContaining({ scope, method: 'POST' }),
+      expect.any(AbortSignal)
     );
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(mocks.getSubscriptionLoginStatus).not.toHaveBeenCalled();

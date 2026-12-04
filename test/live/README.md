@@ -12,6 +12,26 @@ do not point the live run at another subscription or switch to another cloud.
 
 ## Read-only managed cluster discovery
 
+### Unattended authentication checks
+
+```sh
+npm run test:live:azure-auth
+```
+
+This separate, read-only command uses an existing public-cloud Azure CLI session
+in the current subscription. It never prompts, launches a browser, logs in/out,
+switches accounts/clouds, or provisions resources. Missing or expired credentials
+fail explicitly; renew them outside the runner when tenant policy requires it.
+There is no need to approve a new device code for each run.
+
+Coverage includes a real native OAuth device challenge/pending/cancellation,
+CLI-authenticated ARM/token-cache checks, cluster discovery/identity lookup, and
+the profile-page hook using the cached account. It does not complete native login
+or validate native refresh, MFA/consent, Graph access, or a packaged desktop UI.
+See [authentication coverage and limitations](../../docs/azure-authentication.md#unattended-live-checks).
+
+### Existing cluster-discovery suite
+
 ```sh
 AZ_LIVE_TESTS=1 npm --prefix plugins/aks-desktop run test:unit -- az-clusters.live.test.ts
 ```
@@ -85,6 +105,27 @@ Both namespaces use `Keep`; deleting their ARM resources alone would retain thei
 Kubernetes namespaces and workloads. The resource-group wrapper deletes the test
 cluster and both run-owned groups, even on test failure. Provider registration is not
 undone by cleanup. No existing clusters or namespaces are modified.
+
+### Manual tenant-change grant gate
+
+The automated live suite deliberately uses one stable identity. Before releasing a
+change to native authentication or project-grant cancellation, run this manual
+gate in packaged Electron with a disposable Cloud Native Tools subscription:
+
+1. Select an AKS cluster that is safe to modify and create two test users that can
+   be granted the project role.
+2. Start project creation with both assignees and watch the progress until the
+   managed namespace is present but the second role assignment has not completed.
+3. Switch the native account/tenant (or return to the login page and select another
+   tenant), then wait for the wizard to report that the tenant changed.
+4. Verify that no grant from the original assignee snapshot is issued after the
+   switch, that the UI reports the partial project/resources, and that retry does
+   not adopt or silently reuse the old namespace.
+5. Inspect the namespace role assignments and remove the disposable namespace,
+   role assignments, cluster, users, and resource groups used by the test.
+
+Record the subscription, commit, operator, and each observed grant boundary without
+recording access tokens, device codes, object IDs, or account identifiers in logs.
 
 Run the managed namespace deletion suite with a fresh AKS cluster:
 

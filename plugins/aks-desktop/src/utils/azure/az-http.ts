@@ -269,19 +269,27 @@ export async function azRequestRaw<T>(options: AzRequestOptions): Promise<AzResp
       ) {
         const brokerResponse = await withAbort(
           () =>
-            mainProcessCredential.requestInMainProcess!({
-              url: url.href,
-              method,
-              scope,
-              tenantId: options.tenantId,
-              bodyText,
-              contentType: bodyText ? options.contentType ?? 'application/json' : undefined,
-              ifMatch: options.ifMatch,
-              timeoutMs: options.timeoutMs,
-            }),
+            mainProcessCredential.requestInMainProcess!(
+              {
+                requestId: crypto.randomUUID(),
+                url: url.href,
+                method,
+                scope,
+                tenantId: options.tenantId,
+                bodyText,
+                contentType: bodyText ? options.contentType ?? 'application/json' : undefined,
+                ifMatch: options.ifMatch,
+                timeoutMs: options.timeoutMs,
+              },
+              linked.signal
+            ),
           linked.signal
         );
-        response = new Response(brokerResponse.bodyText, {
+        const responseBody =
+          method === 'HEAD' || [204, 205, 304].includes(brokerResponse.status)
+            ? null
+            : brokerResponse.bodyText;
+        response = new Response(responseBody, {
           status: brokerResponse.status,
           headers: brokerResponse.headers,
         });

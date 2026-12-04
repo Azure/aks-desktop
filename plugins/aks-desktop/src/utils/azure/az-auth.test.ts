@@ -3,12 +3,14 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { LOGIN_POLL_INTERVAL_MS } from '../constants/timing';
+import { createAzureAuthLiveStorage } from '../test/azureAuthLiveTestUtils';
 
 const mocks = vi.hoisted(() => ({
   isAzCliLoggedIn: vi.fn(),
   getNativeAccount: vi.fn(),
   getNativeAuthGeneration: vi.fn(),
   getNativeLoginError: vi.fn(),
+  getNativeSubscriptionTenant: vi.fn(),
   hasNativeSession: vi.fn(),
   initiateNativeLogin: vi.fn(),
   isAzureExplicitlySignedOut: vi.fn(),
@@ -27,6 +29,7 @@ vi.mock('./az-cli-core', () => ({
     output.includes('command not found') || output.includes('Azure CLI (az) command not found'),
   isValidGuid: (value: string) => /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value),
   needsRelogin: mocks.needsRelogin,
+  registerNativeSubscriptionTenantLookup: vi.fn(),
   runCommandAsync: mocks.runCommandAsync,
 }));
 
@@ -39,6 +42,7 @@ vi.mock('./az-token', async importOriginal => {
   const actual = await importOriginal<typeof import('./az-token')>();
   return {
     ...actual,
+    getNativeSubscriptionTenant: mocks.getNativeSubscriptionTenant,
     invalidateAzureSubscriptionCredentials: mocks.invalidateSubscriptionCredentials,
   };
 });
@@ -47,6 +51,7 @@ vi.mock('./native-auth', () => ({
   getNativeAccount: mocks.getNativeAccount,
   getNativeAuthGeneration: mocks.getNativeAuthGeneration,
   getNativeLoginError: mocks.getNativeLoginError,
+  updateNativeAccountTenant: vi.fn(() => true),
   hasNativeSession: mocks.hasNativeSession,
   initiateNativeLogin: mocks.initiateNativeLogin,
   isAzureExplicitlySignedOut: mocks.isAzureExplicitlySignedOut,
@@ -66,9 +71,11 @@ import {
 import { ARM_SCOPE, getSubscriptionCredential } from './az-token';
 
 beforeEach(() => {
+  vi.stubGlobal('localStorage', createAzureAuthLiveStorage());
   mocks.getNativeAccount.mockReturnValue(undefined);
   mocks.getNativeAuthGeneration.mockReturnValue(0);
   mocks.getNativeLoginError.mockReturnValue(undefined);
+  mocks.getNativeSubscriptionTenant.mockReturnValue(undefined);
   mocks.hasNativeSession.mockReturnValue(false);
   mocks.isAzureExplicitlySignedOut.mockReturnValue(false);
   mocks.synchronizeNativeLogin.mockResolvedValue(undefined);
@@ -90,6 +97,108 @@ describe('getLoginStatus', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  test('uses the native tenant binding for a requested subscription without Azure CLI', async () => {
+    const selectedSubscription = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const selectedTenant = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+      environmentName: 'AzureCloud',
+    });
+    mocks.getNativeSubscriptionTenant.mockReturnValue(selectedTenant);
+
+    await expect(getLoginStatus(selectedSubscription)).resolves.toEqual({
+      isLoggedIn: true,
+      username: 'native@example.com',
+      tenantId: selectedTenant,
+      subscriptionId: selectedSubscription,
+      environmentName: 'AzureCloud',
+    });
+    expect(mocks.getNativeSubscriptionTenant).toHaveBeenCalledWith(selectedSubscription);
+    expect(mocks.runCommandAsync).not.toHaveBeenCalled();
+  });
+
+  test('returns the selected native account for an omitted subscription', async () => {
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+      environmentName: 'AzureCloud',
+    });
+
+    await expect(getLoginStatus()).resolves.toMatchObject({
+      isLoggedIn: true,
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+    });
+    expect(mocks.getNativeSubscriptionTenant).not.toHaveBeenCalled();
+  });
+
+  test('fails a native scoped read when discovery has no tenant binding', async () => {
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+      environmentName: 'AzureCloud',
+    });
+
+    await expect(getLoginStatus('cccccccc-cccc-cccc-cccc-cccccccccccc')).resolves.toMatchObject({
+      isLoggedIn: false,
+      error: expect.stringContaining('No tenant is known'),
+    });
+  });
+
+  test('prefers a native account that appears while a CLI read is in flight', async () => {
+    let release!: (value: { stdout: string; stderr: string }) => void;
+    mocks.runCommandAsync.mockReturnValue(new Promise(resolve => (release = resolve)));
+    const pending = getLoginStatus();
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+      environmentName: 'AzureCloud',
+    });
+    release({ stdout: '', stderr: 'Not logged in' });
+
+    await expect(pending).resolves.toMatchObject({
+      isLoggedIn: true,
+      username: 'native@example.com',
+    });
+  });
+
+  test('returns a native pending error that appears while a CLI read completes', async () => {
+    let release!: (value: { stdout: string; stderr: string }) => void;
+    mocks.runCommandAsync.mockReturnValue(new Promise(resolve => (release = resolve)));
+    const pending = getLoginStatus();
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeLoginError.mockReturnValue('Native login failed');
+    release({ stdout: '', stderr: 'Not logged in' });
+
+    await expect(pending).resolves.toMatchObject({
+      isLoggedIn: false,
+      error: 'Native login failed',
+    });
+  });
+
+  test.each([
+    ['native session', true, false],
+    ['explicit sign-out', false, true],
+  ])('rejects a scoped CLI observation during %s', async (_label, native, signedOut) => {
+    mocks.hasNativeSession.mockReturnValue(native);
+    mocks.isAzureExplicitlySignedOut.mockReturnValue(signedOut);
+
+    await expect(
+      getSubscriptionLoginStatus('cccccccc-cccc-cccc-cccc-cccccccccccc')
+    ).resolves.toMatchObject({ isLoggedIn: false });
+    expect(mocks.runCommandAsync).not.toHaveBeenCalled();
   });
 
   test('returns Azure account details for valid output', async () => {

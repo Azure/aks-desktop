@@ -3,6 +3,7 @@
 
 import type { TokenCredential } from '@azure/identity';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { createAzureAuthLiveStorage } from '../test/azureAuthLiveTestUtils';
 
 const mocks = vi.hoisted(() => ({
   execCommand: vi.fn(),
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   getNativeLoginError: vi.fn(),
   isAzureExplicitlySignedOut: vi.fn(),
   nativeGetToken: vi.fn(),
+  nativeRequest: vi.fn(),
   updateNativeAccountTenant: vi.fn(),
 }));
 
@@ -23,7 +25,7 @@ vi.mock('./native-auth', () => ({
   getNativeAuthGeneration: mocks.getNativeAuthGeneration,
   getNativeLoginError: mocks.getNativeLoginError,
   isAzureExplicitlySignedOut: mocks.isAzureExplicitlySignedOut,
-  nativeCredential: { getToken: mocks.nativeGetToken },
+  nativeCredential: { getToken: mocks.nativeGetToken, requestAzure: mocks.nativeRequest },
   updateNativeAccountTenant: mocks.updateNativeAccountTenant,
 }));
 
@@ -37,6 +39,7 @@ import {
   getAzureSubscriptionTenantGeneration,
   getNativeSubscriptionTenant,
   getSubscriptionCredential,
+  invalidateAzureSubscriptionCredentials,
   setNativeSubscriptionTenants,
 } from './az-token';
 
@@ -55,6 +58,7 @@ function cliToken(token: string, expiresInSeconds = 3600, tenant = 't') {
 }
 
 beforeEach(() => {
+  vi.stubGlobal('localStorage', createAzureAuthLiveStorage());
   mocks.execCommand.mockReset();
   mocks.hasNativeSession.mockReturnValue(false);
   mocks.getNativeAccount.mockReturnValue(undefined);
@@ -62,6 +66,7 @@ beforeEach(() => {
   mocks.getNativeLoginError.mockReturnValue(undefined);
   mocks.isAzureExplicitlySignedOut.mockReturnValue(false);
   mocks.nativeGetToken.mockReset();
+  mocks.nativeRequest.mockReset();
   mocks.updateNativeAccountTenant.mockReset().mockReturnValue(true);
   window.dispatchEvent(new CustomEvent('azure-account-change'));
 });
@@ -517,6 +522,112 @@ describe('subscription credentials', () => {
 });
 
 describe('createAzCliCredential', () => {
+  test('brokers a native request with the bound tenant without returning a token', async () => {
+    const subscription = '11111111-2222-3333-4444-555555555555';
+    const tenant = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: tenant,
+      subscriptionId: subscription,
+      environmentName: 'AzureCloud',
+    });
+    mocks.nativeRequest.mockResolvedValue({ status: 200, headers: {}, bodyText: '{}' });
+    expect(
+      setNativeSubscriptionTenants([{ id: subscription, tenant }], getAzureAccountGeneration())
+    ).toBe(true);
+    const credential = getSubscriptionCredential(subscription);
+
+    await expect(
+      credential.requestInMainProcess({
+        url: 'https://management.azure.com/subscriptions',
+        method: 'GET',
+        scope: ARM_SCOPE,
+      })
+    ).resolves.toMatchObject({ status: 200 });
+    expect(mocks.nativeRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: tenant, scope: ARM_SCOPE }),
+      undefined
+    );
+  });
+
+  test('rejects native broker requests without a session or discovered binding', async () => {
+    const credential = createAzCliCredential('11111111-2222-3333-4444-555555555555');
+    await expect(
+      credential.requestInMainProcess({
+        url: 'https://management.azure.com/subscriptions',
+        method: 'GET',
+        scope: ARM_SCOPE,
+      })
+    ).rejects.toThrow('Native Azure authentication is not active');
+
+    mocks.hasNativeSession.mockReturnValue(true);
+    await expect(
+      credential.requestInMainProcess({
+        url: 'https://management.azure.com/subscriptions',
+        method: 'GET',
+        scope: ARM_SCOPE,
+      })
+    ).rejects.toThrow('No tenant is known');
+  });
+
+  test('brokers an unbound native request with the selected account tenant', async () => {
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+    });
+    mocks.nativeRequest.mockResolvedValue({ status: 200, headers: {}, bodyText: '' });
+
+    await createAzCliCredential().requestInMainProcess({
+      url: 'https://management.azure.com/subscriptions',
+      method: 'GET',
+      scope: ARM_SCOPE,
+    });
+
+    expect(mocks.nativeRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }),
+      undefined
+    );
+  });
+
+  test('rejects an explicit tenant that does not match the subscription binding', async () => {
+    const subscription = '11111111-2222-3333-4444-555555555555';
+    const tenant = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    mocks.hasNativeSession.mockReturnValue(true);
+    expect(
+      setNativeSubscriptionTenants([{ id: subscription, tenant }], getAzureAccountGeneration())
+    ).toBe(true);
+    const credential = getSubscriptionCredential(subscription);
+
+    await expect(
+      credential.requestInMainProcess({
+        requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        url: 'https://management.azure.com/subscriptions',
+        method: 'GET',
+        scope: ARM_SCOPE,
+        tenantId: 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff',
+      })
+    ).rejects.toThrow('does not belong to the requested tenant');
+    expect(mocks.nativeRequest).not.toHaveBeenCalled();
+  });
+
+  test('invalidates only the named subscription credentials', async () => {
+    const first = '11111111-2222-3333-4444-555555555555';
+    const second = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    mocks.execCommand.mockImplementation(async () => cliToken('token'));
+    const one = getSubscriptionCredential(first);
+    const two = getSubscriptionCredential(second);
+    await one.getToken(ARM_SCOPE);
+    await two.getToken(ARM_SCOPE);
+
+    invalidateAzureSubscriptionCredentials([first.toUpperCase()]);
+    await one.getToken(ARM_SCOPE);
+    await two.getToken(ARM_SCOPE);
+
+    expect(mocks.execCommand).toHaveBeenCalledTimes(3);
+  });
+
   test('uses native tokens without invoking Azure CLI when a native session exists', async () => {
     mocks.hasNativeSession.mockReturnValue(true);
     mocks.nativeGetToken.mockResolvedValue({
@@ -531,6 +642,53 @@ describe('createAzCliCredential', () => {
       tenantId: 'native-tenant',
     });
     expect(mocks.execCommand).not.toHaveBeenCalled();
+  });
+
+  test('uses the selected native account tenant when no tenant is supplied', async () => {
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+    });
+    mocks.nativeGetToken.mockResolvedValue({
+      token: 'native-token',
+      expiresOnTimestamp: Date.now() + 3_600_000,
+    });
+
+    await createAzCliCredential().getToken(ARM_SCOPE);
+    expect(mocks.nativeGetToken).toHaveBeenCalledWith(ARM_SCOPE, {
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    });
+  });
+
+  test('forwards rejected native tokens to force server-side rotation', async () => {
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.nativeGetToken.mockResolvedValue({
+      token: 'fresh-token',
+      expiresOnTimestamp: Date.now() + 3_600_000,
+    });
+    const credential = createAzCliCredential();
+
+    await credential.getToken(ARM_SCOPE, { rejectedToken: 'rejected-token' });
+    expect(mocks.nativeGetToken).toHaveBeenCalledWith(
+      ARM_SCOPE,
+      expect.objectContaining({ rejectedToken: 'rejected-token' })
+    );
+  });
+
+  test('ignores malformed native discovery bindings', () => {
+    mocks.hasNativeSession.mockReturnValue(true);
+    expect(
+      setNativeSubscriptionTenants(
+        [
+          { id: 'invalid', tenant: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
+          { id: '11111111-2222-3333-4444-555555555555', tenant: 'invalid' },
+        ],
+        getAzureAccountGeneration()
+      )
+    ).toBe(true);
+    expect(getNativeSubscriptionTenant('11111111-2222-3333-4444-555555555555')).toBeUndefined();
   });
 
   test('satisfies the Azure SDK TokenCredential contract', () => {

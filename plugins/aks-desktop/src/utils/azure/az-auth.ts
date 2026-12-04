@@ -12,6 +12,7 @@ import {
 import { getInstallationInstructions } from './az-cli-path';
 import {
   AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT,
+  getNativeSubscriptionTenant,
   invalidateAzureSubscriptionCredentials,
 } from './az-token';
 import {
@@ -179,14 +180,31 @@ async function readLoginStatus(subscriptionId?: string): Promise<AzureLoginStatu
 const observedSubscriptionAccounts = new Map<string, { identity: string; tenantId?: string }>();
 const latestSubscriptionObservations = new Map<string, Promise<AzureLoginStatus>>();
 
-async function readEffectiveLoginStatus(
+function nativeAccountStatus(
+  nativeAccount: NonNullable<ReturnType<typeof getNativeAccount>>,
   subscriptionId?: string
-): Promise<AzureLoginStatus> {
-  if (subscriptionId !== undefined) return readLoginStatus(subscriptionId);
+): AzureLoginStatus {
+  if (subscriptionId === undefined) return { isLoggedIn: true, ...nativeAccount };
+  const nativeTenantId = getNativeSubscriptionTenant(subscriptionId);
+  if (!nativeTenantId) {
+    return {
+      isLoggedIn: false,
+      error: 'No tenant is known for the selected subscription; refresh subscriptions',
+    };
+  }
+  return {
+    isLoggedIn: true,
+    ...nativeAccount,
+    subscriptionId,
+    tenantId: nativeTenantId,
+  };
+}
+
+async function readEffectiveLoginStatus(subscriptionId?: string): Promise<AzureLoginStatus> {
   if (hasNativeSession() && !getNativeAccount()) await synchronizeNativeLogin();
   const nativeAccount = getNativeAccount();
   const nativeLoginError = getNativeLoginError();
-  if (nativeAccount) return { isLoggedIn: true, ...nativeAccount };
+  if (nativeAccount) return nativeAccountStatus(nativeAccount, subscriptionId);
   if (isAzureExplicitlySignedOut()) return { isLoggedIn: false, error: 'Not logged in' };
   if (hasNativeSession()) {
     return {
@@ -196,9 +214,9 @@ async function readEffectiveLoginStatus(
     };
   }
 
-  const status = await readLoginStatus();
+  const status = await readLoginStatus(subscriptionId);
   const account = getNativeAccount();
-  if (account) return { isLoggedIn: true, ...account };
+  if (account) return nativeAccountStatus(account, subscriptionId);
   if (isAzureExplicitlySignedOut()) return { isLoggedIn: false, error: 'Not logged in' };
   if (hasNativeSession()) {
     const error = getNativeLoginError();
@@ -214,7 +232,8 @@ async function readEffectiveLoginStatus(
 /**
  * Reads the current account and invalidates cached authentication on external changes.
  * Overlapping reads follow the newest active observation instead of publishing stale results.
- * @param subscriptionId - Optional subscription selector; omitted reads the default CLI account.
+ * @param subscriptionId - Optional subscription selector. Native sessions use its discovered
+ * tenant binding; CLI-only sessions read that selector without changing the active account.
  * @param signal - Optional abort signal to retire canceled observations without blocking peers.
  * @returns Validated account status; lookup failures invalidate the previous context.
  */
@@ -354,7 +373,11 @@ async function getActiveLoginCloud(signal?: AbortSignal): Promise<string> {
   }
 }
 
-/** Reads native authentication status without falling back to an existing CLI account. */
+/**
+ * Reads native authentication status without falling back to an existing CLI account.
+ *
+ * @returns A completed native account, pending/not-logged status, or terminal native error.
+ */
 export async function getNativeLoginStatus(): Promise<AzureLoginStatus> {
   await synchronizeNativeLogin();
   const account = getNativeAccount();
@@ -366,7 +389,12 @@ export async function getNativeLoginStatus(): Promise<AzureLoginStatus> {
   );
 }
 
-/** Reads the CLI account independently of native authentication. */
+/**
+ * Reads the CLI account independently of native authentication.
+ *
+ * @param subscriptionId - Optional subscription selector; omitted reads the CLI default.
+ * @returns The parsed CLI account or a non-throwing login/command error status.
+ */
 export function getCliLoginStatus(subscriptionId?: string): Promise<AzureLoginStatus> {
   return readLoginStatus(subscriptionId);
 }
@@ -376,6 +404,9 @@ let pendingCliLogin: Promise<AzureLoginResult> | undefined;
 /**
  * Signs into Azure CLI with its browser-based flow and current selected cloud.
  * The bridge returns only when the command exits, so callers must show pending UI.
+ *
+ * @returns The single in-flight result shared by concurrent callers. Command and identity
+ * failures are represented by `success: false` rather than rejected.
  */
 export function initiateCliLogin(): Promise<AzureLoginResult> {
   if (!pendingCliLogin) {

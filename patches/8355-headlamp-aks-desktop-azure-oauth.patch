@@ -1,5 +1,33 @@
+From 510619a5ced423ecf753e3512e9997e5a400fe26 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
+Date: Wed, 23 Dec 2026 17:07:37 -0500
+Subject: [PATCH] Apply 8355-headlamp-aks-desktop-azure-oauth.patch
+
+---
+ app/app-build-manifest.schema.json         |  37 +-
+ app/electron/azureOAuth.live.test.ts       | 101 +++
+ app/electron/azureOAuth.test.ts            | 762 ++++++++++++++++++
+ app/electron/azureOAuth.ts                 | 849 +++++++++++++++++++++
+ app/electron/build-manifest.test.ts        |  66 ++
+ app/electron/main.ts                       |  10 +
+ app/electron/preload.test.ts               |  31 +
+ app/electron/preload.ts                    |  61 ++
+ app/electron/runCmd.test.ts                |  17 +-
+ app/electron/runCmd.ts                     |  32 +
+ app/scripts/build-manifest.ts              |  84 ++
+ frontend/src/plugin/azureOAuth.test.ts     | 109 +++
+ frontend/src/plugin/azureOAuth.ts          | 200 +++++
+ frontend/src/plugin/commandCapabilities.ts |   2 +
+ frontend/src/plugin/index.ts               |  10 +
+ 15 files changed, 2369 insertions(+), 2 deletions(-)
+ create mode 100644 app/electron/azureOAuth.live.test.ts
+ create mode 100644 app/electron/azureOAuth.test.ts
+ create mode 100644 app/electron/azureOAuth.ts
+ create mode 100644 frontend/src/plugin/azureOAuth.test.ts
+ create mode 100644 frontend/src/plugin/azureOAuth.ts
+
 diff --git a/app/app-build-manifest.schema.json b/app/app-build-manifest.schema.json
-index 3bdf23df999324142be120dc9d71c606db7a2c1e..5813102ad1a5dc4bd142fda52699646f2787a8d2 100644
+index 3bdf23df9..5813102ad 100644
 --- a/app/app-build-manifest.schema.json
 +++ b/app/app-build-manifest.schema.json
 @@ -41,6 +41,36 @@
@@ -62,7 +90,7 @@ index 3bdf23df999324142be120dc9d71c606db7a2c1e..5813102ad1a5dc4bd142fda52699646f
          }
 diff --git a/app/electron/azureOAuth.live.test.ts b/app/electron/azureOAuth.live.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..205fb1814c1ce91556d0b70bd5f98d3dff0cd5bd
+index 000000000..205fb1814
 --- /dev/null
 +++ b/app/electron/azureOAuth.live.test.ts
 @@ -0,0 +1,101 @@
@@ -169,10 +197,10 @@ index 0000000000000000000000000000000000000000..205fb1814c1ce91556d0b70bd5f98d3d
 +});
 diff --git a/app/electron/azureOAuth.test.ts b/app/electron/azureOAuth.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5cae43e494cc03d1f4a2cb1ccddee2eba80eca25
+index 000000000..651141ff6
 --- /dev/null
 +++ b/app/electron/azureOAuth.test.ts
-@@ -0,0 +1,588 @@
+@@ -0,0 +1,762 @@
 +/*
 + * Copyright 2025 The Kubernetes Authors
 + *
@@ -209,6 +237,7 @@ index 0000000000000000000000000000000000000000..5cae43e494cc03d1f4a2cb1ccddee2eb
 +  AZURE_OAUTH_CANCEL,
 +  AZURE_OAUTH_LOGOUT,
 +  AZURE_OAUTH_REQUEST,
++  AZURE_OAUTH_REQUEST_CANCEL,
 +  AZURE_OAUTH_START,
 +  AZURE_OAUTH_STATUS,
 +  setupAzureOAuth,
@@ -469,6 +498,8 @@ index 0000000000000000000000000000000000000000..5cae43e494cc03d1f4a2cb1ccddee2eb
 +  it('retries a rejected bearer in the main process without returning it', async () => {
 +    const window = fakeWindow();
 +    setup(window);
++    const rejected = new Response('rejected', { status: 401 });
++    const cancelRejected = vi.spyOn(rejected.body!, 'cancel');
 +    fetchMock
 +      .mockResolvedValueOnce(
 +        response({
@@ -488,7 +519,7 @@ index 0000000000000000000000000000000000000000..5cae43e494cc03d1f4a2cb1ccddee2eb
 +        })
 +      )
 +      .mockResolvedValueOnce(response({ access_token: 'metrics-a', expires_in: 3600 }))
-+      .mockResolvedValueOnce(response(undefined, 401))
++      .mockResolvedValueOnce(rejected)
 +      .mockResolvedValueOnce(
 +        response({ access_token: 'metrics-a-fresh', refresh_token: 'rotated', expires_in: 3600 })
 +      )
@@ -511,6 +542,7 @@ index 0000000000000000000000000000000000000000..5cae43e494cc03d1f4a2cb1ccddee2eb
 +      contentType: 'application/x-www-form-urlencoded',
 +    });
 +    expect(result).toMatchObject({ success: true, response: { status: 200 } });
++    expect(cancelRejected).toHaveBeenCalledOnce();
 +    expect(result).not.toHaveProperty('accessToken');
 +    expect(fetchMock).toHaveBeenCalledTimes(6);
 +    expect(fetchMock.mock.calls[5][1].headers).toMatchObject({
@@ -558,6 +590,176 @@ index 0000000000000000000000000000000000000000..5cae43e494cc03d1f4a2cb1ccddee2eb
 +      })
 +    ).resolves.toMatchObject({ success: false, error: 'Azure request destination is not allowed' });
 +    expect(fetchMock).toHaveBeenCalledTimes(2);
++  });
++
++  it('allows a validated Azure Monitor workspace hostname', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(response({ access_token: 'metrics-token', expires_in: 3600 }))
++      .mockResolvedValueOnce(response({ status: 'success', data: { result: [] } }));
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    await expect(
++      invoke(AZURE_OAUTH_REQUEST, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        scope: METRICS_SCOPE,
++        url: 'https://workspace-123.eastus.prometheus.monitor.azure.com/api/v1/query',
++        method: 'GET',
++      })
++    ).resolves.toMatchObject({ success: true, response: { status: 200 } });
++    await expect(
++      invoke(AZURE_OAUTH_REQUEST, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        scope: METRICS_SCOPE,
++        url: 'https://workspace-123.eastus.attacker.example/api/v1/query',
++        method: 'GET',
++      })
++    ).resolves.toMatchObject({
++      success: false,
++      error: 'Azure request destination is not allowed',
++    });
++  });
++
++  it('cancels an active request before Azure receives the resource write', async () => {
++    const window = fakeWindow();
++    setup(window);
++    let resourceSignal: AbortSignal | undefined;
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockImplementationOnce(async (_url: string, init: RequestInit) => {
++        resourceSignal = init.signal!;
++        return new Promise((_resolve, reject) => {
++          init.signal!.addEventListener('abort', () => reject(new Error('aborted')), {
++            once: true,
++          });
++        });
++      });
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++    const requestId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
++    const pending = invoke(AZURE_OAUTH_REQUEST, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      requestId,
++      scope: ARM_SCOPE,
++      url: 'https://management.azure.com/subscriptions',
++      method: 'PUT',
++      bodyText: '{}',
++      contentType: 'application/json',
++    });
++    await vi.waitFor(() => expect(resourceSignal).toBeDefined());
++
++    await invoke(AZURE_OAUTH_REQUEST_CANCEL, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      requestId,
++    });
++
++    expect(resourceSignal?.aborted).toBe(true);
++    await expect(pending).resolves.toMatchObject({
++      success: false,
++      error: 'Azure sign-in was cancelled',
++    });
++  });
++
++  it('keeps the timeout active while a successful body is being consumed', async () => {
++    const window = fakeWindow();
++    setup(window);
++    const body = response({ ok: true });
++    const originalText = body.text.bind(body);
++    body.text = vi.fn(
++      () =>
++        new Promise<string>(resolve => {
++          setTimeout(() => originalText().then(resolve), 100);
++        })
++    );
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(body);
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++    const request = invoke(AZURE_OAUTH_REQUEST, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      scope: ARM_SCOPE,
++      url: 'https://management.azure.com/subscriptions',
++      method: 'GET',
++      timeoutMs: 10,
++    });
++    await vi.advanceTimersByTimeAsync(11);
++
++    await expect(request).resolves.toMatchObject({
++      success: false,
++      error: 'Azure request timed out',
++    });
 +  });
 +
 +  it.each([['guest-tenant'], [undefined]])(
@@ -763,10 +965,10 @@ index 0000000000000000000000000000000000000000..5cae43e494cc03d1f4a2cb1ccddee2eb
 +});
 diff --git a/app/electron/azureOAuth.ts b/app/electron/azureOAuth.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a8f468890
+index 000000000..159c1ed00
 --- /dev/null
 +++ b/app/electron/azureOAuth.ts
-@@ -0,0 +1,759 @@
+@@ -0,0 +1,849 @@
 +/*
 + * Copyright 2025 The Kubernetes Authors
 + *
@@ -791,6 +993,7 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +export const AZURE_OAUTH_START = 'azure-oauth-start';
 +export const AZURE_OAUTH_STATUS = 'azure-oauth-status';
 +export const AZURE_OAUTH_REQUEST = 'azure-oauth-request';
++export const AZURE_OAUTH_REQUEST_CANCEL = 'azure-oauth-request-cancel';
 +export const AZURE_OAUTH_CANCEL = 'azure-oauth-cancel';
 +export const AZURE_OAUTH_LOGOUT = 'azure-oauth-logout';
 +
@@ -847,6 +1050,12 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +  controller: AbortController;
 +  tokens: Map<string, Promise<OAuthToken>>;
 +  refreshTail: Promise<void>;
++}
++
++interface ActiveRequest {
++  capability: string;
++  session: Session;
++  controller: AbortController;
 +}
 +
 +interface TokenResponse {
@@ -966,6 +1175,24 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +  };
 +}
 +
++function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
++  if (signal.aborted) return Promise.reject(signal.reason);
++  return new Promise((resolve, reject) => {
++    const abort = () => reject(signal.reason ?? new OAuthFailure(CANCELLED));
++    signal.addEventListener('abort', abort, { once: true });
++    promise.then(
++      value => {
++        signal.removeEventListener('abort', abort);
++        resolve(value);
++      },
++      error => {
++        signal.removeEventListener('abort', abort);
++        reject(error);
++      }
++    );
++  });
++}
++
 +function isTokenWideFailure(error: OAuthFailure): boolean {
 +  return (
 +    error.code === 'invalid_client' || /\bAADSTS(?:50173|70000|70008|700082)\b/i.test(error.message)
@@ -1006,7 +1233,7 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +    typeof name === 'string' ? config?.clouds.find(cloud => cloud.name === name) : undefined;
 +  const scopeAllowed = (cloud: AzureCloud, scope: unknown): scope is string =>
 +    typeof scope === 'string' && cloud.scopes.includes(scope);
-+  const allowedRequestOrigin = (cloud: AzureCloud, scope: string): string | undefined => {
++  const allowedRequestDestination = (cloud: AzureCloud, scope: string, url: URL): boolean => {
 +    const origins: Record<string, Record<string, string>> = {
 +      AzureCloud: {
 +        'https://management.core.windows.net//.default': 'https://management.azure.com',
@@ -1025,10 +1252,31 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +        'https://prometheus.monitor.azure.cn/.default': 'https://prometheus.monitor.azure.cn',
 +      },
 +    };
-+    return origins[cloud.name]?.[scope];
++    const expectedOrigin = origins[cloud.name]?.[scope];
++    if (!expectedOrigin || url.protocol !== 'https:' || url.username || url.password || url.port) {
++      return false;
++    }
++    if (url.origin === expectedOrigin) return true;
++    const monitorSuffix =
++      cloud.name === 'AzureCloud'
++        ? 'prometheus.monitor.azure.com'
++        : cloud.name === 'AzureChinaCloud'
++        ? 'prometheus.monitor.azure.cn'
++        : undefined;
++    if (!monitorSuffix || (!scope.endsWith(`//.default`) && !scope.endsWith('/.default')))
++      return false;
++    const workspacePattern =
++      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
++    return (
++      expectedOrigin.includes('prometheus.monitor') &&
++      url.hostname.endsWith(`.${monitorSuffix}`) &&
++      workspacePattern.test(url.hostname.slice(0, -(monitorSuffix.length + 1)))
++    );
 +  };
 +  const validSessionId = (sessionId: unknown): sessionId is string =>
 +    typeof sessionId === 'string' && SESSION_ID_PATTERN.test(sessionId);
++  const validRequestId = validSessionId;
++  const activeRequests = new Map<string, ActiveRequest>();
 +
 +  const clearSession = (capability: string) => {
 +    generations.set(capability, (generations.get(capability) ?? 0) + 1);
@@ -1190,6 +1438,7 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +    AZURE_OAUTH_START,
 +    AZURE_OAUTH_STATUS,
 +    AZURE_OAUTH_REQUEST,
++    AZURE_OAUTH_REQUEST_CANCEL,
 +    AZURE_OAUTH_CANCEL,
 +    AZURE_OAUTH_LOGOUT,
 +  ]) {
@@ -1323,6 +1572,7 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +      const request = (typeof payload === 'object' && payload !== null ? payload : {}) as {
 +        capability?: unknown;
 +        sessionId?: unknown;
++        requestId?: unknown;
 +        scope?: unknown;
 +        tenantId?: unknown;
 +        url?: unknown;
@@ -1343,6 +1593,10 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +      ) {
 +        return failureResult(new OAuthFailure('Azure login is required'));
 +      }
++      const requestId = request.requestId;
++      if (requestId !== undefined && !validRequestId(requestId)) {
++        return failureResult(new OAuthFailure('Invalid Azure request identifier'));
++      }
 +      if (
 +        !scopeAllowed(session.cloud, request.scope) ||
 +        (request.tenantId !== undefined &&
@@ -1356,14 +1610,7 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +      } catch {
 +        return failureResult(new OAuthFailure('Invalid Azure request URL'));
 +      }
-+      const expectedOrigin = allowedRequestOrigin(session.cloud, request.scope as string);
-+      if (
-+        url.protocol !== 'https:' ||
-+        url.username ||
-+        url.password ||
-+        !expectedOrigin ||
-+        url.origin !== expectedOrigin
-+      ) {
++      if (!allowedRequestDestination(session.cloud, request.scope as string, url)) {
 +        return failureResult(new OAuthFailure('Azure request destination is not allowed'));
 +      }
 +      const method = typeof request.method === 'string' ? request.method.toUpperCase() : 'GET';
@@ -1398,46 +1645,50 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +          : REQUEST_TIMEOUT_MS;
 +      const tenantId = request.tenantId as string | undefined;
 +      let rejectedToken: string | undefined;
++      const controller = new AbortController();
++      const abortRequest = () => controller.abort(session.controller.signal.reason);
++      session.controller.signal.addEventListener('abort', abortRequest, { once: true });
++      const timer = setTimeout(
++        () => controller.abort(new OAuthFailure('Azure request timed out')),
++        timeoutMs
++      );
++      if (typeof requestId === 'string') {
++        activeRequests.set(requestId, { capability: request.capability, session, controller });
++      }
 +      try {
 +        for (let attempt = 0; attempt < 2; attempt++) {
-+          const token = await loadSessionToken(
-+            request.capability,
-+            session,
-+            request.scope as string,
-+            tenantId,
-+            rejectedToken
++          const token = await abortable(
++            loadSessionToken(
++              request.capability,
++              session,
++              request.scope as string,
++              tenantId,
++              rejectedToken
++            ),
++            controller.signal
 +          );
-+          const controller = new AbortController();
-+          const abort = () => controller.abort(session.controller.signal.reason);
-+          session.controller.signal.addEventListener('abort', abort, { once: true });
-+          const timer = setTimeout(
-+            () => controller.abort(new OAuthFailure('Azure request timed out')),
-+            timeoutMs
-+          );
-+          let response: Response;
-+          try {
-+            response = await fetchAzure(url, {
-+              method,
-+              headers: {
-+                Authorization: `Bearer ${token.token}`,
-+                'x-ms-useragent': 'HEADLAMP-DESKTOP',
-+                ...(request.ifMatch !== undefined && { 'If-Match': request.ifMatch as string }),
-+                ...(bodyText !== undefined && {
-+                  'Content-Type': request.contentType as string,
-+                }),
-+              },
-+              body: bodyText,
-+              redirect: 'error',
-+              signal: controller.signal,
-+            });
-+          } finally {
-+            clearTimeout(timer);
-+            session.controller.signal.removeEventListener('abort', abort);
++          if (controller.signal.aborted || !current(request.capability, session.generation)) {
++            return failureResult(new OAuthFailure(CANCELLED));
 +          }
++          const response = await fetchAzure(url, {
++            method,
++            headers: {
++              Authorization: `Bearer ${token.token}`,
++              'x-ms-useragent': 'HEADLAMP-DESKTOP',
++              ...(request.ifMatch !== undefined && { 'If-Match': request.ifMatch as string }),
++              ...(bodyText !== undefined && {
++                'Content-Type': request.contentType as string,
++              }),
++            },
++            body: bodyText,
++            redirect: 'error',
++            signal: controller.signal,
++          });
 +          if (!isLive(request.capability) || sessions.get(request.capability) !== session) {
 +            return failureResult(new OAuthFailure(CANCELLED));
 +          }
 +          if (response.status === 401 && attempt === 0) {
++            await response.body?.cancel().catch(() => undefined);
 +            rejectedToken = token.token;
 +            continue;
 +          }
@@ -1460,17 +1711,57 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +            response: {
 +              status: response.status,
 +              headers: returnedHeaders,
-+              bodyText: method === 'HEAD' ? '' : await response.text(),
++              bodyText:
++                method === 'HEAD' ? '' : await abortable(response.text(), controller.signal),
 +            },
 +          };
 +        }
 +        return failureResult(new OAuthFailure('Azure request failed'));
 +      } catch (error) {
++        if (controller.signal.aborted) {
++          return failureResult(
++            controller.signal.reason instanceof OAuthFailure
++              ? controller.signal.reason
++              : new OAuthFailure(CANCELLED)
++          );
++        }
 +        if (session.controller.signal.aborted) return failureResult(new OAuthFailure(CANCELLED));
 +        return failureResult(error);
++      } finally {
++        clearTimeout(timer);
++        session.controller.signal.removeEventListener('abort', abortRequest);
++        if (
++          typeof requestId === 'string' &&
++          activeRequests.get(requestId)?.controller === controller
++        ) {
++          activeRequests.delete(requestId);
++        }
 +      }
 +    }
 +  );
++
++  ipcMain.handle(AZURE_OAUTH_REQUEST_CANCEL, (event, payload: unknown): AzureOAuthResult => {
++    const request = (typeof payload === 'object' && payload !== null ? payload : {}) as {
++      capability?: unknown;
++      sessionId?: unknown;
++      requestId?: unknown;
++    };
++    if (!isAuthorized(event, request.capability))
++      return failureResult(new OAuthFailure(UNAUTHORIZED));
++    const session = sessions.get(request.capability);
++    if (
++      !validSessionId(request.sessionId) ||
++      session?.id !== request.sessionId ||
++      !validRequestId(request.requestId)
++    ) {
++      return failureResult(new OAuthFailure('Azure request is not active'));
++    }
++    const active = activeRequests.get(request.requestId);
++    if (active?.capability === request.capability && active.session === session) {
++      active.controller.abort(new OAuthFailure(CANCELLED));
++    }
++    return { success: true };
++  });
 +
 +  const clear = (event: IpcMainInvokeEvent, payload: unknown): AzureOAuthResult => {
 +    const request = (typeof payload === 'object' && payload !== null ? payload : {}) as {
@@ -1511,6 +1802,7 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +        AZURE_OAUTH_START,
 +        AZURE_OAUTH_STATUS,
 +        AZURE_OAUTH_REQUEST,
++        AZURE_OAUTH_REQUEST_CANCEL,
 +        AZURE_OAUTH_CANCEL,
 +        AZURE_OAUTH_LOGOUT,
 +      ]) {
@@ -1527,7 +1819,7 @@ index 0000000000000000000000000000000000000000..0af3585d2701d3203bb1cb800fb4a34a
 +  activeCleanup?.();
 +}
 diff --git a/app/electron/build-manifest.test.ts b/app/electron/build-manifest.test.ts
-index 59529c6005ac23830d3fbcf721540c4333b31e7f..5b34132c9ff7a42aa2481a6f8c845cc4995b7eda 100644
+index 59529c600..5b34132c9 100644
 --- a/app/electron/build-manifest.test.ts
 +++ b/app/electron/build-manifest.test.ts
 @@ -1041,6 +1041,38 @@ describe('build manifest selection', () => {
@@ -1611,7 +1903,7 @@ index 59529c6005ac23830d3fbcf721540c4333b31e7f..5b34132c9ff7a42aa2481a6f8c845cc4
      const moduleUrl = pathToFileURL(path.join(appPath, 'scripts/build-manifest.ts')).href;
  
 diff --git a/app/electron/main.ts b/app/electron/main.ts
-index a3330b6041c71574afd5e44710f026335dabb2b2..f16c6918f3893753d92c8db8dac3826e01df7795 100644
+index a3330b604..f16c6918f 100644
 --- a/app/electron/main.ts
 +++ b/app/electron/main.ts
 @@ -41,6 +41,7 @@ import {
@@ -1653,10 +1945,10 @@ index a3330b6041c71574afd5e44710f026335dabb2b2..f16c6918f3893753d92c8db8dac3826e
        hasTray = false;
        i18n.off('languageChanged');
 diff --git a/app/electron/preload.test.ts b/app/electron/preload.test.ts
-index 4d9acd668ee484eb54c8462dc10965fbfe64a161..f03ba685e7f0862ca0e1a23f9c31a10705427704 100644
+index 4d9acd668..2310de1d4 100644
 --- a/app/electron/preload.test.ts
 +++ b/app/electron/preload.test.ts
-@@ -156,6 +156,35 @@ describe('desktop preload API', () => {
+@@ -156,6 +156,37 @@ describe('desktop preload API', () => {
      expect(electronMocks.on).not.toHaveBeenCalled();
    });
  
@@ -1674,6 +1966,7 @@ index 4d9acd668ee484eb54c8462dc10965fbfe64a161..f03ba685e7f0862ca0e1a23f9c31a107
 +      method: 'GET',
 +    };
 +    await desktopApi.azureOAuth.request(capability, sessionId, request);
++    await desktopApi.azureOAuth.cancelRequest(capability, sessionId, 'request-id');
 +    await desktopApi.azureOAuth.cancel(capability, sessionId);
 +    await desktopApi.azureOAuth.logout(capability, sessionId);
 +
@@ -1684,6 +1977,7 @@ index 4d9acd668ee484eb54c8462dc10965fbfe64a161..f03ba685e7f0862ca0e1a23f9c31a107
 +      ],
 +      ['azure-oauth-status', { capability, sessionId }],
 +      ['azure-oauth-request', { capability, sessionId, ...request }],
++      ['azure-oauth-request-cancel', { capability, sessionId, requestId: 'request-id' }],
 +      ['azure-oauth-cancel', { capability, sessionId }],
 +      ['azure-oauth-logout', { capability, sessionId }],
 +    ]);
@@ -1693,22 +1987,23 @@ index 4d9acd668ee484eb54c8462dc10965fbfe64a161..f03ba685e7f0862ca0e1a23f9c31a107
      const listener = vi.fn();
      desktopApi.receive('locale', listener);
 diff --git a/app/electron/preload.ts b/app/electron/preload.ts
-index ed89dbe224084397f7efdb0dbf1c47c93bac399d..5378ac66fa64c6dcc688d332e16c0222a91b0ce9 100644
+index ed89dbe22..6e8d287c4 100644
 --- a/app/electron/preload.ts
 +++ b/app/electron/preload.ts
-@@ -22,6 +22,11 @@ import type { ClusterProxyTarget, StartProxyResult } from './proxies';
+@@ -22,6 +22,12 @@ import type { ClusterProxyTarget, StartProxyResult } from './proxies';
  // not import that main-process module.
  const GITHUB_OAUTH_START = 'github-oauth-start';
  const GITHUB_OAUTH_REFRESH = 'github-oauth-refresh';
 +const AZURE_OAUTH_START = 'azure-oauth-start';
 +const AZURE_OAUTH_STATUS = 'azure-oauth-status';
 +const AZURE_OAUTH_REQUEST = 'azure-oauth-request';
++const AZURE_OAUTH_REQUEST_CANCEL = 'azure-oauth-request-cancel';
 +const AZURE_OAUTH_CANCEL = 'azure-oauth-cancel';
 +const AZURE_OAUTH_LOGOUT = 'azure-oauth-logout';
  
  /** GitHub OAuth result delivered by the main process. */
  interface GitHubOAuthResult {
-@@ -32,6 +37,22 @@ interface GitHubOAuthResult {
+@@ -32,6 +38,22 @@ interface GitHubOAuthResult {
    error?: string;
  }
  
@@ -1731,7 +2026,7 @@ index ed89dbe224084397f7efdb0dbf1c47c93bac399d..5378ac66fa64c6dcc688d332e16c0222
  // Keeps the mapping between a caller-provided listener and the wrapped one we
  // actually register with ipcRenderer, so removeListener can still unsubscribe
  // the listener when callers pass the original function reference.
-@@ -234,6 +255,38 @@ contextBridge.exposeInMainWorld('desktopApi', {
+@@ -234,6 +256,45 @@ contextBridge.exposeInMainWorld('desktopApi', {
        ipcRenderer.invoke(GITHUB_OAUTH_REFRESH, { capability, refreshToken }),
    },
  
@@ -1751,6 +2046,7 @@ index ed89dbe224084397f7efdb0dbf1c47c93bac399d..5378ac66fa64c6dcc688d332e16c0222
 +      sessionId: string,
 +      request: {
 +        scope: string;
++        requestId?: string;
 +        tenantId?: string;
 +        url: string;
 +        method: string;
@@ -1761,6 +2057,12 @@ index ed89dbe224084397f7efdb0dbf1c47c93bac399d..5378ac66fa64c6dcc688d332e16c0222
 +      }
 +    ): Promise<AzureOAuthResult> =>
 +      ipcRenderer.invoke(AZURE_OAUTH_REQUEST, { capability, sessionId, ...request }),
++    cancelRequest: (
++      capability: string,
++      sessionId: string,
++      requestId: string
++    ): Promise<AzureOAuthResult> =>
++      ipcRenderer.invoke(AZURE_OAUTH_REQUEST_CANCEL, { capability, sessionId, requestId }),
 +    cancel: (capability: string, sessionId: string): Promise<AzureOAuthResult> =>
 +      ipcRenderer.invoke(AZURE_OAUTH_CANCEL, { capability, sessionId }),
 +    logout: (capability: string, sessionId: string): Promise<AzureOAuthResult> =>
@@ -1771,7 +2073,7 @@ index ed89dbe224084397f7efdb0dbf1c47c93bac399d..5378ac66fa64c6dcc688d332e16c0222
    getLegalDocuments: (): Promise<LegalDocumentSummary[]> =>
      ipcRenderer.invoke('get-legal-documents'),
 diff --git a/app/electron/runCmd.test.ts b/app/electron/runCmd.test.ts
-index 4d0206ba244c791014f4697199c47763a63b1915..a32d499cd492b3c7677d57d1c0cf0e967cd0e10a 100644
+index 4d0206ba2..a32d499cd 100644
 --- a/app/electron/runCmd.test.ts
 +++ b/app/electron/runCmd.test.ts
 @@ -2847,6 +2847,7 @@ describe('GitHub OAuth command-capability grant', () => {
@@ -1835,7 +2137,7 @@ index 4d0206ba244c791014f4697199c47763a63b1915..a32d499cd492b3c7677d57d1c0cf0e96
      }
    );
 diff --git a/app/electron/runCmd.ts b/app/electron/runCmd.ts
-index c2a5cea60ee419e5291e5b01857819abf3db3ab1..fcdd92a3424d86729fa17db97099d5e47f33dc77 100644
+index c2a5cea60..fcdd92a34 100644
 --- a/app/electron/runCmd.ts
 +++ b/app/electron/runCmd.ts
 @@ -101,6 +101,8 @@ export interface ProductPluginCommandPolicy {
@@ -1906,7 +2208,7 @@ index c2a5cea60ee419e5291e5b01857819abf3db3ab1..fcdd92a3424d86729fa17db97099d5e4
  }
  
 diff --git a/app/scripts/build-manifest.ts b/app/scripts/build-manifest.ts
-index a8c3ac66d4574dd51237b9b80c2f9634c34bfb59..866d70c60b87a0268866dde2e27345eb37e6eecf 100644
+index a8c3ac66d..866d70c60 100644
 --- a/app/scripts/build-manifest.ts
 +++ b/app/scripts/build-manifest.ts
 @@ -37,6 +37,12 @@ export type BuildManifest = {
@@ -2050,10 +2352,10 @@ index a8c3ac66d4574dd51237b9b80c2f9634c34bfb59..866d70c60b87a0268866dde2e27345eb
      }
 diff --git a/frontend/src/plugin/azureOAuth.test.ts b/frontend/src/plugin/azureOAuth.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..29b876a9f9a86b4659441f7ae7538f04eae97da4
+index 000000000..c5e56232c
 --- /dev/null
 +++ b/frontend/src/plugin/azureOAuth.test.ts
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,109 @@
 +/*
 + * Copyright 2025 The Kubernetes Authors
 + *
@@ -2104,6 +2406,7 @@ index 0000000000000000000000000000000000000000..29b876a9f9a86b4659441f7ae7538f04
 +      success: true,
 +      response: { status: 200, headers: {}, bodyText: '{}' },
 +    }),
++    cancelRequest: vi.fn().mockResolvedValue({ success: true }),
 +    cancel: vi.fn().mockResolvedValue({ success: true }),
 +    logout: vi.fn().mockResolvedValue({ success: true }),
 +  };
@@ -2129,8 +2432,10 @@ index 0000000000000000000000000000000000000000..29b876a9f9a86b4659441f7ae7538f04
 +      method: 'GET',
 +    };
 +    await facade.requestAzure(request);
++    await facade.cancelAzureRequest('request-id');
 +    expect(raw.start).toHaveBeenCalledWith(CAPABILITY, SESSION_ID, 'AzureCloud', 'scope');
 +    expect(raw.request).toHaveBeenCalledWith(CAPABILITY, SESSION_ID, request);
++    expect(raw.cancelRequest).toHaveBeenCalledWith(CAPABILITY, SESSION_ID, 'request-id');
 +  });
 +
 +  it.each([
@@ -2162,10 +2467,10 @@ index 0000000000000000000000000000000000000000..29b876a9f9a86b4659441f7ae7538f04
 +});
 diff --git a/frontend/src/plugin/azureOAuth.ts b/frontend/src/plugin/azureOAuth.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..59f4cc243446885120a31feb6498b63b71f4bd3f
+index 000000000..91070ea30
 --- /dev/null
 +++ b/frontend/src/plugin/azureOAuth.ts
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,200 @@
 +/*
 + * Copyright 2025 The Kubernetes Authors
 + *
@@ -2212,6 +2517,7 @@ index 0000000000000000000000000000000000000000..59f4cc243446885120a31feb6498b63b
 +    capability: string,
 +    sessionId: string,
 +    request: {
++      requestId?: string;
 +      scope: string;
 +      tenantId?: string;
 +      url: string;
@@ -2222,6 +2528,12 @@ index 0000000000000000000000000000000000000000..59f4cc243446885120a31feb6498b63b
 +      timeoutMs?: number;
 +    }
 +  ): Promise<AzureOAuthResult>;
++  /** Cancels one in-flight broker request without clearing the native session. */
++  cancelRequest(
++    capability: string,
++    sessionId: string,
++    requestId: string
++  ): Promise<AzureOAuthResult>;
 +  cancel(capability: string, sessionId: string): Promise<AzureOAuthResult>;
 +  logout(capability: string, sessionId: string): Promise<AzureOAuthResult>;
 +}
@@ -2230,6 +2542,7 @@ index 0000000000000000000000000000000000000000..59f4cc243446885120a31feb6498b63b
 +  startAzureLogin(cloud: string, scope: string): Promise<AzureOAuthResult>;
 +  getAzureLoginStatus(): Promise<AzureOAuthResult>;
 +  requestAzure(request: {
++    requestId?: string;
 +    scope: string;
 +    tenantId?: string;
 +    url: string;
@@ -2239,6 +2552,8 @@ index 0000000000000000000000000000000000000000..59f4cc243446885120a31feb6498b63b
 +    ifMatch?: string;
 +    timeoutMs?: number;
 +  }): Promise<AzureOAuthResult>;
++  /** Cancels the exact request UUID without exposing an IPC controller to the plugin. */
++  cancelAzureRequest(requestId: string): Promise<AzureOAuthResult>;
 +  cancelAzureLogin(): Promise<AzureOAuthResult>;
 +  logoutAzure(): Promise<AzureOAuthResult>;
 +}
@@ -2249,18 +2564,20 @@ index 0000000000000000000000000000000000000000..59f4cc243446885120a31feb6498b63b
 +  const start = bridge?.start;
 +  const status = bridge?.status;
 +  const request = bridge?.request;
++  const cancelRequest = bridge?.cancelRequest;
 +  const cancel = bridge?.cancel;
 +  const logout = bridge?.logout;
 +  if (
 +    typeof start !== 'function' ||
 +    typeof status !== 'function' ||
 +    typeof request !== 'function' ||
++    typeof cancelRequest !== 'function' ||
 +    typeof cancel !== 'function' ||
 +    typeof logout !== 'function'
 +  ) {
 +    return undefined;
 +  }
-+  return Object.freeze({ start, status, request, cancel, logout });
++  return Object.freeze({ start, status, request, cancelRequest, cancel, logout });
 +}
 +
 +function createPluginAzureOAuth(capability: string, bridge: AzureOAuthBridge): PluginAzureOAuth {
@@ -2292,6 +2609,7 @@ index 0000000000000000000000000000000000000000..59f4cc243446885120a31feb6498b63b
 +      }
 +    },
 +    async requestAzure(request: {
++      requestId?: string;
 +      scope: string;
 +      tenantId?: string;
 +      url: string;
@@ -2304,6 +2622,15 @@ index 0000000000000000000000000000000000000000..59f4cc243446885120a31feb6498b63b
 +      if (!requestedSessionId) return failed();
 +      try {
 +        return await bridge.request(capability, requestedSessionId, request);
++      } catch {
++        return failed();
++      }
++    },
++    async cancelAzureRequest(requestId: string) {
++      const requestedSessionId = sessionId;
++      if (!requestedSessionId) return { success: true };
++      try {
++        return await bridge.cancelRequest(capability, requestedSessionId, requestId);
 +      } catch {
 +        return failed();
 +      }
@@ -2345,7 +2672,7 @@ index 0000000000000000000000000000000000000000..59f4cc243446885120a31feb6498b63b
 +  return [['pluginAzureOAuth'], [createPluginAzureOAuth(capability.capability, bridge)]];
 +}
 diff --git a/frontend/src/plugin/commandCapabilities.ts b/frontend/src/plugin/commandCapabilities.ts
-index b5eeb5b3618a837a4dc95ee0b4888434481c52e2..3187ee9e457f3cbaf8451dbd4febfac753e82a0e 100644
+index b5eeb5b36..3187ee9e4 100644
 --- a/frontend/src/plugin/commandCapabilities.ts
 +++ b/frontend/src/plugin/commandCapabilities.ts
 @@ -85,6 +85,8 @@ export interface PluginCommandCapability {
@@ -2358,7 +2685,7 @@ index b5eeb5b3618a837a4dc95ee0b4888434481c52e2..3187ee9e457f3cbaf8451dbd4febfac7
  
  interface PluginCommandCapabilitiesBridge {
 diff --git a/frontend/src/plugin/index.ts b/frontend/src/plugin/index.ts
-index 68348959a273a37181cda113be9f085ffe9baba0..3074ec58b7f729859f2f2c34a82bacb6f2b9894b 100644
+index 68348959a..3074ec58b 100644
 --- a/frontend/src/plugin/index.ts
 +++ b/frontend/src/plugin/index.ts
 @@ -53,6 +53,7 @@ import * as Utils from '../lib/util';

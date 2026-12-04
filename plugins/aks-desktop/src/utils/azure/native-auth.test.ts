@@ -41,6 +41,7 @@ function capability(overrides: Record<string, unknown> = {}) {
         bodyText: '{}',
       },
     }),
+    cancelAzureRequest: vi.fn().mockResolvedValue({ success: true }),
     cancelAzureLogin: vi.fn().mockResolvedValue({ success: true }),
     logoutAzure: vi.fn().mockResolvedValue({ success: true }),
     ...overrides,
@@ -109,6 +110,29 @@ describe('native authentication facade', () => {
     expect(auth.isAzureExplicitlySignedOut()).toBe(false);
   });
 
+  test('rejects an already-cancelled native login before touching the capability', async () => {
+    const api = capability();
+    const auth = await load();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(auth.initiateNativeLogin(controller.signal)).rejects.toThrow('cancelled');
+    expect(api.startAzureLogin).not.toHaveBeenCalled();
+  });
+
+  test('rejects native login when the blocking policy cannot be persisted', async () => {
+    const api = capability();
+    const auth = await load();
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('storage unavailable');
+    });
+
+    await expect(auth.initiateNativeLogin()).rejects.toThrow(
+      'Azure sign-in policy could not be saved'
+    );
+    expect(api.startAzureLogin).not.toHaveBeenCalled();
+  });
+
   test('uses the selected sovereign cloud configuration', async () => {
     const api = capability();
     const auth = await load();
@@ -119,6 +143,44 @@ describe('native authentication facade', () => {
       'AzureUSGovernment',
       'https://management.core.usgovcloudapi.net//.default'
     );
+  });
+
+  test.each([
+    [{ success: false }, 'Azure authentication failed'],
+    [{ success: true }, 'Azure authentication failed'],
+  ])('rejects an incomplete native start result %#', async (result, message) => {
+    const api = capability({ startAzureLogin: vi.fn().mockResolvedValue(result) });
+    const auth = await load();
+
+    await expect(auth.initiateNativeLogin()).rejects.toThrow(message);
+    expect(api.logoutAzure).toHaveBeenCalledOnce();
+    expect(auth.hasNativeSession()).toBe(false);
+  });
+
+  test('cancels a start result that completes after the caller aborts', async () => {
+    const started = deferred<{
+      success: true;
+      pending: true;
+      prompt: { userCode: string; verificationUri: string; message: string };
+    }>();
+    const api = capability({ startAzureLogin: vi.fn().mockReturnValue(started.promise) });
+    const auth = await load();
+    const controller = new AbortController();
+    const pending = auth.initiateNativeLogin(controller.signal);
+
+    controller.abort();
+    started.resolve({
+      success: true,
+      pending: true,
+      prompt: {
+        userCode: 'LATE',
+        verificationUri: '',
+        message: 'Late prompt',
+      },
+    });
+
+    await expect(pending).rejects.toThrow('cancelled');
+    expect(api.cancelAzureLogin).toHaveBeenCalledOnce();
   });
 
   test('cancels the main-process flow when the caller aborts', async () => {
@@ -186,6 +248,23 @@ describe('native authentication facade', () => {
     expect(auth.hasNativeSession()).toBe(true);
   });
 
+  test('fails a native login with an incomplete terminal response', async () => {
+    const api = capability({
+      getAzureLoginStatus: vi.fn().mockResolvedValue({
+        success: true,
+        pending: false,
+        account: {},
+      }),
+    });
+    const auth = await load();
+    await auth.initiateNativeLogin();
+
+    await auth.synchronizeNativeLogin();
+
+    expect(auth.getNativeLoginError()).toContain('did not include a tenant');
+    expect(api.logoutAzure).toHaveBeenCalledOnce();
+  });
+
   test('publishes an account only after strict subscription discovery', async () => {
     const { auth } = await establishSession();
 
@@ -196,6 +275,16 @@ describe('native authentication facade', () => {
       subscriptionId: 'subscription-id',
       environmentName: 'AzureCloud',
     });
+  });
+
+  test('uses the home tenant when strict discovery omits the subscription tenant', async () => {
+    capability();
+    mocks.getSubscriptions.mockResolvedValue([{ id: 'subscription-id', status: 'Enabled' }]);
+    const auth = await load();
+    await auth.initiateNativeLogin();
+    await auth.synchronizeNativeLogin();
+
+    expect(auth.getNativeAccount()).toMatchObject({ tenantId: 'home-tenant' });
   });
 
   test('updates only the selected account tenant after verified reconciliation', async () => {
@@ -225,6 +314,19 @@ describe('native authentication facade', () => {
     expect(auth.getNativeLoginError()).toBe('Device authorization was declined');
   });
 
+  test('uses a safe terminal error when main-process cleanup also lacks details', async () => {
+    capability({
+      getAzureLoginStatus: vi.fn().mockResolvedValue({ success: false }),
+      logoutAzure: vi.fn().mockResolvedValue({ success: false }),
+    });
+    const auth = await load();
+    await auth.initiateNativeLogin();
+
+    await auth.synchronizeNativeLogin();
+
+    expect(auth.getNativeLoginError()).toContain('Main-process session cleanup failed');
+  });
+
   test('reports the genuine empty-subscription case separately', async () => {
     const api = capability();
     mocks.getSubscriptions.mockResolvedValue([]);
@@ -242,6 +344,31 @@ describe('native authentication facade', () => {
     ).rejects.toThrow('only available in the Electron main process');
   });
 
+  test('records non-Error subscription discovery failures without exposing the cause', async () => {
+    capability();
+    mocks.getSubscriptions.mockRejectedValue('directory unavailable');
+    const auth = await load();
+    await auth.initiateNativeLogin();
+
+    await auth.synchronizeNativeLogin();
+
+    expect(auth.getNativeLoginError()).toBe('Azure authentication failed');
+  });
+
+  test('rejects native requests before a session exists', async () => {
+    const api = capability();
+    const auth = await load();
+
+    await expect(
+      auth.nativeCredential.requestAzure({
+        url: 'https://management.azure.com/subscriptions',
+        method: 'GET',
+        scope: 'https://management.core.windows.net//.default',
+      })
+    ).rejects.toThrow('Azure login is required');
+    expect(api.requestAzure).not.toHaveBeenCalled();
+  });
+
   test('brokers requests through the main process without returning access tokens', async () => {
     const { api, auth } = await establishSession();
 
@@ -254,7 +381,95 @@ describe('native authentication facade', () => {
     await expect(auth.nativeCredential.requestAzure(request)).resolves.toMatchObject({
       status: 200,
     });
-    expect(api.requestAzure).toHaveBeenCalledWith(request);
+    expect(api.requestAzure).toHaveBeenCalledWith(
+      expect.objectContaining({ ...request, requestId: expect.any(String) })
+    );
+  });
+
+  test('cancels the matching main-process request when the renderer aborts', async () => {
+    const response = deferred<{
+      success: false;
+      error: string;
+    }>();
+    const api = capability({
+      requestAzure: vi.fn().mockReturnValue(response.promise),
+    });
+    const { auth } = await establishSession(api);
+    const controller = new AbortController();
+    const pending = auth.nativeCredential.requestAzure(
+      {
+        url: 'https://management.azure.com/subscriptions',
+        method: 'GET',
+        scope: 'https://management.core.windows.net//.default',
+      },
+      controller.signal
+    );
+    const requestId = api.requestAzure.mock.calls[0][0].requestId;
+    controller.abort(new Error('Tenant changed'));
+    response.resolve({ success: false, error: 'Azure sign-in was cancelled' });
+
+    await expect(pending).rejects.toThrow('Tenant changed');
+    expect(api.cancelAzureRequest).toHaveBeenCalledWith(requestId);
+  });
+
+  test('preserves renderer cancellation when the cancellation bridge disappears', async () => {
+    const response = deferred<{ success: false; error: string }>();
+    const api = capability({
+      requestAzure: vi.fn().mockReturnValue(response.promise),
+      cancelAzureRequest: vi.fn(() => {
+        throw new Error('bridge disappeared');
+      }),
+    });
+    const { auth } = await establishSession(api);
+    const controller = new AbortController();
+    const reason = new Error('Document unloaded');
+    const pending = auth.nativeCredential.requestAzure(
+      {
+        url: 'https://management.azure.com/subscriptions',
+        method: 'GET',
+        scope: 'https://management.core.windows.net//.default',
+      },
+      controller.signal
+    );
+    controller.abort(reason);
+    response.resolve({ success: false, error: 'Azure request cancelled' });
+
+    await expect(pending).rejects.toBe(reason);
+  });
+
+  test('rejects an already-cancelled native request before broker invocation', async () => {
+    const api = capability();
+    const { auth } = await establishSession(api);
+    const controller = new AbortController();
+    const reason = new Error('Request was cancelled before start');
+    controller.abort(reason);
+
+    await expect(
+      auth.nativeCredential.requestAzure(
+        {
+          url: 'https://management.azure.com/subscriptions',
+          method: 'GET',
+          scope: 'https://management.core.windows.net//.default',
+        },
+        controller.signal
+      )
+    ).rejects.toBe(reason);
+    expect(api.requestAzure).not.toHaveBeenCalled();
+  });
+
+  test('preserves a caller-supplied broker request identifier', async () => {
+    const api = capability();
+    const { auth } = await establishSession(api);
+    const requestId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    await auth.nativeCredential.requestAzure({
+      requestId,
+      url: 'https://management.azure.com/subscriptions',
+      method: 'GET',
+      scope: 'https://management.core.windows.net//.default',
+    });
+
+    expect(api.requestAzure).toHaveBeenCalledWith(expect.objectContaining({ requestId }));
   });
 
   test('maps the default ARM endpoint scope to the configured native resource scope', async () => {
@@ -269,9 +484,48 @@ describe('native authentication facade', () => {
     expect(api.requestAzure).toHaveBeenCalledWith({
       url: 'https://management.azure.com/subscriptions/example',
       method: 'GET',
+      requestId: expect.any(String),
       scope: 'https://management.core.windows.net//.default',
       tenantId: 'guest-tenant',
     });
+  });
+
+  test('returns a native broker failure with its fallback message intact', async () => {
+    const api = capability({
+      requestAzure: vi.fn().mockResolvedValue({ success: false }),
+    });
+    const { auth } = await establishSession(api);
+
+    await expect(
+      auth.nativeCredential.requestAzure({
+        url: 'https://management.azure.com/subscriptions',
+        method: 'GET',
+        scope: 'https://management.core.windows.net//.default',
+      })
+    ).rejects.toThrow('Azure request failed');
+    expect(auth.hasNativeSession()).toBe(true);
+  });
+
+  test('ignores a broker response from a superseded native generation', async () => {
+    const response = deferred<{
+      success: true;
+      response: { status: number; headers: Record<string, string>; bodyText: string };
+    }>();
+    const api = capability({ requestAzure: vi.fn().mockReturnValue(response.promise) });
+    const { auth } = await establishSession(api);
+    const pending = auth.nativeCredential.requestAzure({
+      url: 'https://management.azure.com/subscriptions',
+      method: 'GET',
+      scope: 'https://management.core.windows.net//.default',
+    });
+
+    await auth.initiateNativeLogin();
+    response.resolve({
+      success: true,
+      response: { status: 200, headers: {}, bodyText: '{}' },
+    });
+
+    await expect(pending).rejects.toThrow('cancelled');
   });
 
   test('invalidates renderer state after a session-wide request failure', async () => {
@@ -383,5 +637,76 @@ describe('native authentication facade', () => {
     await auth.allowAzureCliFallback();
 
     expect(auth.isAzureExplicitlySignedOut()).toBe(false);
+  });
+
+  test('reports absent native cloud and account state after reset', async () => {
+    const auth = await load();
+    expect(auth.getNativeAccount()).toBeUndefined();
+    expect(auth.getNativeCloudName()).toBeUndefined();
+    expect(auth.getNativeLoginError()).toBeUndefined();
+    await auth.synchronizeNativeLogin();
+    expect(auth.hasNativeSession()).toBe(false);
+  });
+
+  test('uses a fallback logout failure message', async () => {
+    const api = capability({ logoutAzure: vi.fn().mockResolvedValue({ success: false }) });
+    const { auth } = await establishSession(api);
+
+    await expect(auth.logoutNative()).rejects.toThrow('Azure native sign-out failed');
+  });
+
+  test('uses the configured device URL when the host omits one', async () => {
+    capability({
+      startAzureLogin: vi.fn().mockResolvedValue({
+        success: true,
+        pending: true,
+        prompt: {
+          userCode: 'CODE',
+          verificationUri: '',
+          message: 'Enter CODE',
+        },
+      }),
+    });
+    const auth = await load();
+
+    await auth.initiateNativeLogin();
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith('https://microsoft.com/devicelogin');
+  });
+
+  test('fails closed when a captured CLI policy is stale', async () => {
+    const { auth } = await establishSession();
+    await auth.logoutNative();
+    localStorage.setItem('aks-desktop:azure-auth-policy-revision', 'newer');
+
+    await expect(auth.allowAzureCliFallback({ revision: 'older' })).resolves.toBe(false);
+    expect(auth.isAzureExplicitlySignedOut()).toBe(true);
+  });
+
+  test('reports the active native cloud after session establishment', async () => {
+    const { auth } = await establishSession();
+    expect(auth.getNativeCloudName()).toBe('AzureCloud');
+  });
+
+  test('uses the fallback message when host expiry omits an error', async () => {
+    const api = capability({
+      requestAzure: vi.fn().mockResolvedValue({ success: false, sessionExpired: true }),
+    });
+    const { auth } = await establishSession(api);
+
+    await expect(
+      auth.nativeCredential.requestAzure({
+        url: 'https://management.azure.com/subscriptions',
+        method: 'GET',
+        scope: 'https://management.core.windows.net//.default',
+      })
+    ).rejects.toThrow('Azure request failed');
+    expect(auth.getNativeLoginError()).toBe('Azure login expired');
+    expect(auth.isAzureExplicitlySignedOut()).toBe(true);
+  });
+
+  test('retains the selected account when a stale tenant update does not match', async () => {
+    const { auth } = await establishSession();
+    expect(auth.updateNativeAccountTenant('subscription-id', 'guest-tenant')).toBe(true);
+    expect(auth.getNativeAccount()).toMatchObject({ tenantId: 'guest-tenant' });
   });
 });

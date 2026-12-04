@@ -5,10 +5,13 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 // Mock the K8s API. These are declared with vi.hoisted so the vi.mock factory
 // (hoisted above imports) can safely reference them.
-const { mockGet, mockPut, mockPost } = vi.hoisted(() => ({
+const { mockGet, mockPut, mockPost, mockFactory, mockChildPost, mockChildPut } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockPut: vi.fn(),
   mockPost: vi.fn(),
+  mockFactory: vi.fn(),
+  mockChildPost: vi.fn(),
+  mockChildPut: vi.fn(),
 }));
 
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
@@ -25,11 +28,8 @@ vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
   },
 }));
 
-// applyNamespaceManifest creates the Namespace with create-only semantics and
-// applies the namespaced children with the generic apply() helper.
-const mockApply = vi.hoisted(() => vi.fn());
-vi.mock('@kinvolk/headlamp-plugin/lib/ApiProxy', () => ({
-  apply: (...args: any[]) => mockApply(...args),
+vi.mock('@kinvolk/headlamp-plugin/lib/lib/k8s/api/v1/factories', () => ({
+  resourceDefToApiFactory: (...args: any[]) => mockFactory(...args),
 }));
 
 const mockUpdateManagedNamespace = vi.hoisted(() => vi.fn());
@@ -124,8 +124,13 @@ describe('fetchNamespaceData', () => {
 
 describe('applyNamespaceManifest', () => {
   beforeEach(() => {
-    mockApply.mockReset();
     mockPost.mockReset();
+    mockFactory.mockReset().mockResolvedValue({
+      post: (...args: any[]) => mockChildPost(...args),
+      put: (...args: any[]) => mockChildPut(...args),
+    });
+    mockChildPost.mockReset();
+    mockChildPut.mockReset();
   });
 
   const baseOptions = {
@@ -146,7 +151,7 @@ describe('applyNamespaceManifest', () => {
     // `apply` is create-or-update, which would adopt someone else's namespace and
     // stamp it with this project's labels if the wizard's pre-check lost a race.
     mockPost.mockResolvedValue({});
-    mockApply.mockResolvedValue({});
+    mockChildPost.mockResolvedValue({});
 
     const result = await applyNamespaceManifest('arc-cluster', baseOptions);
 
@@ -155,11 +160,68 @@ describe('applyNamespaceManifest', () => {
     expect(mockPost.mock.calls[0][0].kind).toBe('Namespace');
     expect(mockPost.mock.calls[0][2]).toBe('arc-cluster');
 
-    const appliedKinds = mockApply.mock.calls.map(call => call[0].kind);
+    const appliedKinds = mockChildPost.mock.calls.map(call => call[0].kind);
     expect(appliedKinds).toEqual(['ResourceQuota', 'NetworkPolicy', 'RoleBinding']);
-    for (const call of mockApply.mock.calls) {
-      expect(call[1]).toBe('arc-cluster');
+    for (const call of mockChildPost.mock.calls) {
+      expect(call[2]).toBe('arc-cluster');
     }
+  });
+
+  test('does not apply stale RoleBindings after cancellation during namespace creation', async () => {
+    const controller = new AbortController();
+    mockPost.mockImplementationOnce(async () => {
+      controller.abort(new Error('Selected tenant changed'));
+      return {};
+    });
+    const result = await applyNamespaceManifest('arc-cluster', {
+      ...baseOptions,
+      signal: controller.signal,
+    });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Selected tenant changed');
+    expect(mockFactory).not.toHaveBeenCalled();
+    expect(mockChildPost).not.toHaveBeenCalled();
+  });
+
+  test('does not write after cancellation during API endpoint discovery', async () => {
+    const controller = new AbortController();
+    let resolveFactory!: (endpoint: {
+      post: typeof mockChildPost;
+      put: typeof mockChildPut;
+    }) => void;
+    mockPost.mockResolvedValue({});
+    mockFactory.mockReturnValue(new Promise(resolve => (resolveFactory = resolve)));
+    const pending = applyNamespaceManifest('arc-cluster', {
+      ...baseOptions,
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(mockFactory).toHaveBeenCalledOnce());
+    controller.abort(new Error('Selected tenant changed'));
+    resolveFactory({ post: mockChildPost, put: mockChildPut });
+
+    await expect(pending).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining('Selected tenant changed'),
+    });
+    expect(mockChildPost).not.toHaveBeenCalled();
+    expect(mockChildPut).not.toHaveBeenCalled();
+  });
+
+  test('does not retry a conflicted write after cancellation', async () => {
+    const controller = new AbortController();
+    mockPost.mockResolvedValue({});
+    mockChildPost.mockImplementationOnce(async () => {
+      controller.abort(new Error('Selected tenant changed'));
+      throw { status: 409 };
+    });
+    const result = await applyNamespaceManifest('arc-cluster', {
+      ...baseOptions,
+      signal: controller.signal,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Selected tenant changed');
+    expect(mockChildPut).not.toHaveBeenCalled();
   });
 
   test('reports the collision when the namespace already exists', async () => {
@@ -170,13 +232,14 @@ describe('applyNamespaceManifest', () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain('Namespace');
     // Nothing is applied into a namespace we do not own.
-    expect(mockApply).not.toHaveBeenCalled();
+    expect(mockFactory).not.toHaveBeenCalled();
+    expect(mockChildPost).not.toHaveBeenCalled();
   });
 
   test('fails fast and reports the failing kind on error', async () => {
     // Namespace succeeds, ResourceQuota rejects.
     mockPost.mockResolvedValue({});
-    mockApply.mockRejectedValueOnce(new Error('quota exceeded'));
+    mockChildPost.mockRejectedValueOnce(new Error('quota exceeded'));
 
     const result = await applyNamespaceManifest('arc-cluster', baseOptions);
 
@@ -185,7 +248,7 @@ describe('applyNamespaceManifest', () => {
     expect(result.error).toContain('quota exceeded');
     // Stopped after the failure — NetworkPolicy/RoleBinding were not attempted.
     // Only one apply: the Namespace is created through the endpoint, not applied.
-    expect(mockApply).toHaveBeenCalledTimes(1);
+    expect(mockChildPost).toHaveBeenCalledTimes(1);
   });
 });
 

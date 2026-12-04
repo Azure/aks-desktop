@@ -22,20 +22,35 @@ interface AzureOAuthResult {
   response?: NativeAzureHttpResponse;
 }
 
+/** Request sent to the main-process broker without exposing bearer credentials to the renderer. */
 export interface NativeAzureHttpRequest {
+  /** UUIDv4 used to cancel this exact main-process operation. */
+  requestId?: string;
+  /** Absolute, allowlisted HTTPS destination. */
   url: string;
+  /** Uppercase HTTP method accepted by the broker. */
   method: string;
+  /** OAuth `.default` scope used by the main process to acquire the request token. */
   scope: string;
+  /** Optional Entra tenant binding; defaults to the active subscription tenant. */
   tenantId?: string;
+  /** UTF-8 request body serialized by the caller. */
   bodyText?: string;
+  /** Explicit request content type; the broker otherwise does not synthesize one. */
   contentType?: string;
+  /** Optional optimistic-concurrency ETag forwarded as `If-Match`. */
   ifMatch?: string;
+  /** Optional end-to-end timeout in milliseconds. */
   timeoutMs?: number;
 }
 
+/** Sanitized HTTP result returned by the main-process broker. */
 export interface NativeAzureHttpResponse {
+  /** Final HTTP status after any broker-managed authentication retry. */
   status: number;
+  /** Lower-cased, allowlisted response headers. */
   headers: Record<string, string>;
+  /** UTF-8 response body with credentials excluded by the broker. */
   bodyText: string;
 }
 
@@ -43,6 +58,7 @@ interface PluginAzureOAuth {
   startAzureLogin(cloud: string, scope: string): Promise<AzureOAuthResult>;
   getAzureLoginStatus(): Promise<AzureOAuthResult>;
   requestAzure(request: NativeAzureHttpRequest): Promise<AzureOAuthResult>;
+  cancelAzureRequest(requestId: string): Promise<AzureOAuthResult>;
   cancelAzureLogin(): Promise<AzureOAuthResult>;
   logoutAzure(): Promise<AzureOAuthResult>;
 }
@@ -50,15 +66,23 @@ interface PluginAzureOAuth {
 declare const pluginAzureOAuth: PluginAzureOAuth | undefined;
 
 interface NativeAccount {
+  /** User principal name supplied by the completed device login. */
   username?: string;
+  /** Effective tenant for the currently selected native subscription. */
   tenantId: string;
+  /** GUID selected from strict subscription discovery. */
   subscriptionId: string;
+  /** Native national cloud used by the active session. */
   environmentName: NativeCloudConfiguration['name'];
 }
 
+/** Device-code prompt returned to the renderer for user display. */
 export interface NativeLoginPrompt {
+  /** Short code entered at `verificationUri`. */
   userCode: string;
+  /** Microsoft device-verification page. */
   verificationUri: string;
+  /** User-facing instruction text from the identity platform. */
   message: string;
 }
 
@@ -155,6 +179,11 @@ async function completeNativeLogin(generation: number): Promise<void> {
 /**
  * Starts capability-scoped desktop device authentication without requiring Azure CLI.
  *
+ * @param signal - Cancels the pending device authorization and clears its renderer state.
+ * @param cloudName - Supported native cloud; defaults to public Azure.
+ * @returns The device code, verification URL, and prompt message to display.
+ * @throws {Error} If the capability is unavailable, policy persistence fails, the prompt is
+ * incomplete, or sign-in is cancelled.
  * @see https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code
  */
 export async function initiateNativeLogin(
@@ -199,7 +228,12 @@ export async function initiateNativeLogin(
   return result.prompt;
 }
 
-/** Synchronizes pending renderer state with the main-process authentication session. */
+/**
+ * Synchronizes pending renderer state with the main-process authentication session.
+ *
+ * @returns Resolves after the current poll attempt completes; terminal errors are retained
+ * as native login state for subsequent status reads.
+ */
 export async function synchronizeNativeLogin(): Promise<void> {
   if (!loginPending) return;
   if (!completion) {
@@ -216,12 +250,18 @@ export async function synchronizeNativeLogin(): Promise<void> {
   await completion;
 }
 
-/** Returns the in-memory account established by native authentication. */
+/** @returns The in-memory completed account, or `undefined` while absent or pending. */
 export function getNativeAccount(): NativeAccount | undefined {
   return account;
 }
 
-/** Updates the selected subscription tenant after a verified CLI login. */
+/**
+ * Updates the selected subscription tenant after a verified CLI login.
+ *
+ * @param subscriptionId - Subscription GUID whose binding was verified.
+ * @param tenantId - Effective tenant GUID to retain for the active account.
+ * @returns `true` when the active account matched the subscription; otherwise `false`.
+ */
 export function updateNativeAccountTenant(subscriptionId: string, tenantId: string): boolean {
   if (!account || account.subscriptionId.toLowerCase() !== subscriptionId.toLowerCase()) {
     return false;
@@ -232,39 +272,50 @@ export function updateNativeAccountTenant(subscriptionId: string, tenantId: stri
   return true;
 }
 
-/** Returns the latest terminal native-login error, if any. */
+/** @returns The latest terminal native-login error, if one exists. */
 export function getNativeLoginError(): string | undefined {
   return loginError;
 }
 
-/** Returns whether native login has established or is establishing a session. */
+/** @returns Whether native login has established an account or is still pending. */
 export function hasNativeSession(): boolean {
   return loginPending || account !== undefined;
 }
 
-/** Returns the active native cloud, including during subscription discovery. */
+/** @returns The active native cloud, including during subscription discovery, if any. */
 export function getNativeCloudName(): NativeCloudConfiguration['name'] | undefined {
   return hasNativeSession() ? nativeCloud?.name : undefined;
 }
 
-/** Identifies the current native login attempt or session. */
+/** @returns Monotonic generation incremented when native session state is reset. */
 export function getNativeAuthGeneration(): number {
   return loginGeneration;
 }
 
-/** Returns whether sign-out or a terminal credential failure blocks implicit CLI access. */
+/** @returns Whether sign-out or a terminal credential failure blocks implicit CLI reuse. */
 export function isAzureExplicitlySignedOut(): boolean {
   return explicitlySignedOut || (!hasNativeSession() && isImplicitAzureCliBlocked());
 }
 
-/** Allows CLI account discovery following an explicit choice to sign in with the CLI. */
+/**
+ * Allows CLI account discovery following an explicit choice to sign in with the CLI.
+ *
+ * @param snapshot - Policy revision captured before CLI login, when concurrent writers
+ * must not overwrite a newer native block.
+ * @returns `true` when the policy was allowed; `false` if a captured revision became stale.
+ */
 export async function allowAzureCliFallback(snapshot?: AzureCliPolicySnapshot): Promise<boolean> {
   if (!(await allowImplicitAzureCli(snapshot))) return false;
   explicitlySignedOut = false;
   return true;
 }
 
-/** Signs out and prevents automatic reuse of an Azure CLI account. */
+/**
+ * Signs out and prevents automatic reuse of an Azure CLI account.
+ *
+ * @returns Whether the blocking policy was persisted to renderer storage.
+ * @throws {Error} If main-process logout fails or the native account changes during sign-out.
+ */
 export async function logoutNative(): Promise<boolean> {
   let oauth: PluginAzureOAuth;
   try {
@@ -300,19 +351,42 @@ export type NativeTokenOptions = GetTokenOptions & {
 
 export const nativeCredential: TokenCredential & {
   getToken(scopes: string | string[], options?: NativeTokenOptions): Promise<AccessToken>;
-  requestAzure(request: NativeAzureHttpRequest): Promise<NativeAzureHttpResponse>;
+  requestAzure(
+    request: NativeAzureHttpRequest,
+    signal?: AbortSignal
+  ): Promise<NativeAzureHttpResponse>;
 } = {
   async getToken(): Promise<AccessToken> {
     throw new Error('Native Azure access tokens are only available in the Electron main process');
   },
-  async requestAzure(request: NativeAzureHttpRequest): Promise<NativeAzureHttpResponse> {
+  async requestAzure(
+    request: NativeAzureHttpRequest,
+    signal?: AbortSignal
+  ): Promise<NativeAzureHttpResponse> {
     if (!hasNativeSession()) throw new Error('Azure login is required');
+    if (signal?.aborted) throw signal.reason ?? new Error('Azure request was cancelled');
     const generation = loginGeneration;
-    const result = await bridge().requestAzure({
-      ...request,
-      scope: normalizeNativeScope(request.scope),
-      tenantId: request.tenantId ?? account?.tenantId,
-    });
+    const requestId = request.requestId ?? crypto.randomUUID();
+    const cancel = () => {
+      try {
+        void Promise.resolve(bridge().cancelAzureRequest(requestId)).catch(() => undefined);
+      } catch {
+        // The bridge can disappear during document teardown; the main request is then cleared too.
+      }
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    let result: AzureOAuthResult;
+    try {
+      result = await bridge().requestAzure({
+        ...request,
+        requestId,
+        scope: normalizeNativeScope(request.scope),
+        tenantId: request.tenantId ?? account?.tenantId,
+      });
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
+    if (signal?.aborted) throw signal.reason ?? new Error('Azure request was cancelled');
     if (generation !== loginGeneration) throw new Error('Azure login was cancelled');
     if (result.sessionExpired) {
       await failSession(result.error ?? 'Azure login expired', true);

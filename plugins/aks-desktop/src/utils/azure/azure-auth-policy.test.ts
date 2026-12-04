@@ -2,7 +2,6 @@
 // Licensed under the Apache 2.0.
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { createAzureAuthLiveStorage } from '../test/azureAuthLiveTestUtils';
 
 const mocks = vi.hoisted(() => ({
   command: vi.fn(),
@@ -59,7 +58,7 @@ async function reload() {
 
 describe('Azure authentication policy across renderer reloads', () => {
   beforeEach(() => {
-    vi.stubGlobal('localStorage', createAzureAuthLiveStorage());
+    localStorage.clear();
     vi.resetModules();
     cliAccount = CLI_ACCOUNT;
     mocks.command.mockReset().mockImplementation(async (_command, args: string[]) => {
@@ -93,6 +92,7 @@ describe('Azure authentication policy across renderer reloads', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    localStorage.clear();
   });
 
   test('preserves fresh-install CLI compatibility and explicit CLI choice after logout', async () => {

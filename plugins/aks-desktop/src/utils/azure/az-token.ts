@@ -50,6 +50,7 @@ function synchronizeNativeGeneration(): void {
   observedNativeGeneration = generation;
 }
 
+/** Window event emitted with `detail.subscriptionIds` after an effective tenant change. */
 export const AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT = 'azure-subscription-tenant-change';
 
 function dispatchNativeSubscriptionTenantChange(subscriptionIds: string[]): void {
@@ -66,13 +67,18 @@ function dispatchNativeSubscriptionTenantChange(subscriptionIds: string[]): void
   }
 }
 
-/** Snapshot used to discard subscription discovery completed after an account change. */
+/** @returns The current generation used to discard stale subscription discovery. */
 export function getAzureAccountGeneration(): number {
   synchronizeNativeGeneration();
   return accountGeneration;
 }
 
-/** Snapshot used to discard a request after its subscription's tenant/account changes. */
+/**
+ * Returns the current tenant-change generation for a subscription.
+ *
+ * @param subscriptionId - Subscription identifier; comparison is case-insensitive.
+ * @returns Monotonic generation for that normalized subscription, or zero if unseen.
+ */
 export function getAzureSubscriptionTenantGeneration(subscriptionId: string): number {
   synchronizeNativeGeneration();
   return subscriptionTenantGenerations.get(subscriptionId.toLowerCase()) ?? 0;
@@ -81,6 +87,13 @@ export function getAzureSubscriptionTenantGeneration(subscriptionId: string): nu
 /**
  * Publishes native subscription bindings only if discovery belongs to the current account.
  * Bindings from tenants whose queries failed are preserved until a later successful query.
+ *
+ * @param subscriptions - Discovered subscription GUIDs, selected tenant GUIDs, and optional
+ * alternative tenants retained during partial discovery.
+ * @param generation - Account generation captured before discovery began.
+ * @param preserveTenantIds - Tenant GUIDs whose previous bindings may survive partial discovery.
+ * @returns `true` when the bindings were accepted; `false` for a stale generation or no native
+ * session.
  */
 export function setNativeSubscriptionTenants(
   subscriptions: Array<{ id: string; tenant: string; tenants?: string[] }>,
@@ -154,7 +167,12 @@ export function setNativeSubscriptionTenants(
   return true;
 }
 
-/** Returns the tenant discovered for a native subscription in the current account generation. */
+/**
+ * Returns the tenant discovered for a native subscription in the current account generation.
+ *
+ * @param subscriptionId - Subscription identifier; comparison is case-insensitive.
+ * @returns The selected tenant GUID, or `undefined` when no current binding exists.
+ */
 export function getNativeSubscriptionTenant(subscriptionId: string): string | undefined {
   synchronizeNativeGeneration();
   return nativeSubscriptionTenants.get(subscriptionId.toLowerCase())?.tenant;
@@ -202,7 +220,7 @@ export class AzTokenError extends Error {
   }
 }
 
-/** CLI-backed credential with per-instance tenant/scope caching and invalidation. */
+/** Azure credential with per-instance tenant/scope caching and optional native brokering. */
 export interface AzCliCredential extends TokenCredential {
   /**
    * @param scopes - One absolute scope, supplied as a string or singleton array.
@@ -223,10 +241,19 @@ export interface AzCliCredential extends TokenCredential {
    * allowing callers to detect account switches across token acquisition and confirmation.
    */
   readonly invalidationGeneration?: number;
-  /** Whether this credential can broker authenticated requests in the Electron main process. */
+  /** @returns Whether this credential can broker authenticated requests in Electron main. */
   canRequestInMainProcess(): boolean;
-  /** Sends a native-session Azure request without returning its bearer token. */
-  requestInMainProcess(request: NativeAzureHttpRequest): Promise<NativeAzureHttpResponse>;
+  /**
+   * Sends a native-session Azure request without returning its bearer token.
+   *
+   * @param request - Validated destination, method, scope, tenant, timeout, and body.
+   * @param signal - Cancels the renderer wait and the corresponding main-process request.
+   * @returns A sanitized status/header/body response after any authentication retry.
+   */
+  requestInMainProcess(
+    request: NativeAzureHttpRequest,
+    signal?: AbortSignal
+  ): Promise<NativeAzureHttpResponse>;
 }
 
 /**
@@ -234,6 +261,8 @@ export interface AzCliCredential extends TokenCredential {
  * @param scope - OAuth scope, preserved exactly, including resource trailing slashes.
  * @param tenantId - Optional tenant selector or expected GUID for a bound account.
  * @param subscriptionId - Optional subscription whose CLI account takes precedence.
+ * @param nativeSession - Whether the request should delegate to the main-process credential.
+ * @param rejectedToken - Bearer rejected by the transport, used to force native token rotation.
  * @returns The parsed token and its expiry in Unix milliseconds.
  * @throws {AzTokenError} For CLI, response-shape or expected-tenant failures.
  */
@@ -443,22 +472,31 @@ export function createAzCliCredential(subscriptionId?: string): AzCliCredential 
       );
     },
     canRequestInMainProcess: () => hasNativeSession(),
-    async requestInMainProcess(request: NativeAzureHttpRequest): Promise<NativeAzureHttpResponse> {
+    async requestInMainProcess(
+      request: NativeAzureHttpRequest,
+      signal?: AbortSignal
+    ): Promise<NativeAzureHttpResponse> {
       if (!hasNativeSession()) {
         throw new AzTokenError('Native Azure authentication is not active', true);
       }
       let tenantId = request.tenantId;
       if (subscriptionId) {
-        tenantId = nativeSubscriptionTenants.get(subscriptionId.toLowerCase())?.tenant;
-        if (!tenantId) {
+        const boundTenant = nativeSubscriptionTenants.get(subscriptionId.toLowerCase())?.tenant;
+        if (!boundTenant) {
           throw new AzTokenError(
             'No tenant is known for the selected subscription; refresh subscriptions'
           );
         }
+        if (tenantId && tenantId.toLowerCase() !== boundTenant.toLowerCase()) {
+          throw new AzTokenError(
+            'The selected subscription account does not belong to the requested tenant'
+          );
+        }
+        tenantId = boundTenant;
       } else if (!tenantId) {
         tenantId = getNativeAccount()?.tenantId;
       }
-      return nativeCredential.requestAzure({ ...request, tenantId });
+      return nativeCredential.requestAzure({ ...request, tenantId }, signal);
     },
     clearCache(scope?: string) {
       if (scope === undefined) {
@@ -505,7 +543,12 @@ export function clearAzureTokenCaches(): void {
   for (const credential of subscriptionCredentials.values()) credential.clearCache();
 }
 
-/** Invalidates only the specified subscription credentials without notifying UI consumers. */
+/**
+ * Invalidates only the specified subscription credentials without notifying UI consumers.
+ *
+ * @param subscriptionIds - Case-insensitive subscription identifiers whose cached promises
+ * should be cleared; IDs without a credential instance are ignored.
+ */
 export function invalidateAzureSubscriptionCredentials(subscriptionIds: string[]): void {
   const changed = new Set(subscriptionIds.map(id => id.toLowerCase()));
   for (const [id, credential] of subscriptionCredentials) {

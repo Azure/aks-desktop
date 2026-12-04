@@ -60,10 +60,12 @@ beforeEach(() => {
   mocks.command.mockReset().mockImplementation(async (command: string, args: string[]) => {
     expect(command).toBe('az');
     if (args[0] === 'account' && args[1] === 'show') {
-      const requestedSubscription = args[2] === '--subscription' ? args[3] : undefined;
+      const subscriptionIndex = args.indexOf('--subscription');
+      const requestedSubscription =
+        subscriptionIndex >= 0 ? args[subscriptionIndex + 1] : undefined;
       expect(args).toEqual(
         requestedSubscription
-          ? ['account', 'show', '--subscription', requestedSubscription, '-o', 'json']
+          ? ['account', 'show', '-o', 'json', '--subscription', requestedSubscription]
           : ['account', 'show', '-o', 'json']
       );
       return loggedIn
@@ -189,7 +191,8 @@ describe('Graph account and cloud context', () => {
           return new Promise(resolve => (release = resolve));
         }
         if (args[0] === 'account' && args[1] === 'show') {
-          const selected = args[2] === '--subscription' ? args[3] : undefined;
+          const subscriptionIndex = args.indexOf('--subscription');
+          const selected = subscriptionIndex >= 0 ? args[subscriptionIndex + 1] : undefined;
           if (selected === (scoped ? otherSubscription.toUpperCase() : undefined)) {
             return Promise.resolve(
               failure === 'unavailable'
@@ -270,8 +273,8 @@ describe('Graph account and cloud context', () => {
       success: true,
     });
     expect(calls('account show').map(([, args]) => args)).toEqual([
-      ['account', 'show', '--subscription', selectedSubscription, '-o', 'json'],
-      ['account', 'show', '--subscription', selectedSubscription, '-o', 'json'],
+      ['account', 'show', '-o', 'json', '--subscription', selectedSubscription],
+      ['account', 'show', '-o', 'json', '--subscription', selectedSubscription],
     ]);
     expect(calls('account get-access-token')[0][1]).toContain(selectedSubscription);
   });

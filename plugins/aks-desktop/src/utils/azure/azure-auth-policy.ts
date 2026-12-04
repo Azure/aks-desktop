@@ -13,7 +13,12 @@ let explicitlyAllowedInMemory = false;
 let explicitWriteFailed = false;
 let allowedRevision: string | null | undefined;
 
+/** Revision snapshot used to reject a CLI fallback that started before a newer policy write. */
 export interface AzureCliPolicySnapshot {
+  /**
+   * Persisted revision, `null` when no revision has been written, or `undefined` when
+   * storage could not be read.
+   */
   revision: string | null | undefined;
 }
 
@@ -22,7 +27,11 @@ async function withPolicyLock<T>(operation: () => T): Promise<T> {
   return locks ? locks.request(POLICY_LOCK, operation) : operation();
 }
 
-/** Captures the cross-renderer policy revision before an explicit CLI sign-in starts. */
+/**
+ * Captures the cross-renderer policy revision before an explicit CLI sign-in starts.
+ *
+ * @returns The revision to compare after CLI login; an unreadable store produces `undefined`.
+ */
 export function captureImplicitAzureCliPolicy(): AzureCliPolicySnapshot {
   try {
     return { revision: localStorage.getItem(POLICY_REVISION_KEY) };
@@ -60,7 +69,12 @@ export function isImplicitAzureCliBlocked(): boolean {
   }
 }
 
-/** Blocks CLI reuse in memory and returns whether the policy was persisted. */
+/**
+ * Blocks CLI reuse in memory and persists that decision when storage is available.
+ *
+ * @returns `true` only when the blocking value was persisted and read back successfully;
+ * the in-memory block remains active when persistence returns `false`.
+ */
 export async function blockImplicitAzureCli(): Promise<boolean> {
   blockedInMemory = true;
   explicitlyAllowedInMemory = false;
@@ -78,7 +92,13 @@ export async function blockImplicitAzureCli(): Promise<boolean> {
   return false;
 }
 
-/** Records an explicit choice to use Azure CLI after a successful CLI sign-in. */
+/**
+ * Records an explicit choice to use Azure CLI after a successful CLI sign-in.
+ *
+ * @param snapshot - Optional pre-login revision; a changed revision rejects this late write.
+ * @returns `true` when the in-memory override is usable, even if persistence fails;
+ * `false` when the snapshot is stale or storage cannot be consulted for validation.
+ */
 export async function allowImplicitAzureCli(snapshot?: AzureCliPolicySnapshot): Promise<boolean> {
   return withPolicyLock(() => {
     try {

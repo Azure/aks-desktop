@@ -16,6 +16,7 @@
     "test:unit": "vitest run -c vitest.config.ts --project unit",
     "test:a11y": "vitest run -c vitest.config.ts --project a11y",
     "test:coverage": "vitest run -c vitest.config.ts --coverage",
+    "test:security-coverage": "vitest run -c vitest.config.ts --project unit --coverage --coverage.reporter=json-summary --coverage.include=src/utils/azure/az-auth.ts --coverage.include=src/utils/azure/az-http.ts --coverage.include=src/utils/azure/az-namespace-access.ts --coverage.include=src/utils/azure/az-token.ts --coverage.include=src/utils/azure/native-auth.ts --coverage.include=src/utils/azure/roleAssignment.ts src/utils/azure/az-http.test.ts src/utils/azure/az-token.test.ts src/utils/azure/az-auth.test.ts src/utils/azure/native-auth.test.ts src/utils/azure/az-namespace-access.test.ts src/utils/test/roleAssignment.test.ts && node test/check-azure-auth-coverage.mjs",
     "prettier": "prettier --write .",
     "i18n": "headlamp-plugin i18n"
   },

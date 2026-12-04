@@ -13,12 +13,18 @@ export default {
   root,
   resolve: {
     alias: {
-      vitest: path.join(path.dirname(appRequire.resolve('vitest/package.json')), 'dist/index.js'),
+      vitest: path.join(
+        path.dirname(appRequire.resolve('vitest/package.json')),
+        'dist/index.js'
+      ),
       electron: appRequire.resolve('electron'),
     },
   },
   test: {
-    include: ['test/integration/azure-auth.spec.ts'],
+    include: [
+      'test/integration/azure-auth.spec.ts',
+      'test/integration/azure-auth.native-live.spec.ts',
+    ],
     environment: 'node',
     server: { deps: { inline: [/headlamp-source[/\\]source/] } },
   },
