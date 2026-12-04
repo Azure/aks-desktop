@@ -5,7 +5,7 @@
 
 import type { TokenCredential } from '@azure/identity';
 import { debugLog, getErrorMessage } from './az-cli-core';
-import { azCliCredential, withAbort } from './az-token';
+import { type AzCliCredential, azCliCredential, withAbort } from './az-token';
 
 /** Default ARM origin; callers select sovereign/custom clouds with endpoint/scope. */
 export const ARM_ENDPOINT = 'https://management.azure.com';
@@ -30,6 +30,8 @@ export interface AzRequestOptions {
   apiVersion?: string;
   /** JSON request body. */
   body?: unknown;
+  /** Request body media type; defaults to application/json. */
+  contentType?: 'application/json' | 'application/x-www-form-urlencoded';
   /** Entity tag required for a conditional write. */
   ifMatch?: string;
   /** Base URL for relative paths. Defaults to `ARM_ENDPOINT`. */
@@ -251,30 +253,62 @@ export async function azRequestRaw<T>(options: AzRequestOptions): Promise<AzResp
 
   try {
     for (let attempt = 0; ; attempt++) {
-      const accessToken = await withAbort(
-        () =>
-          credential.getToken(scope, { tenantId: options.tenantId, abortSignal: linked.signal }),
-        linked.signal
-      );
-      if (!accessToken?.token) throw new AzureRequestError('No access token was returned');
-
       debugLog('[AZ-HTTP]', method, url.origin + url.pathname, `attempt ${attempt + 1}`);
-      const headers: Record<string, string> = { Authorization: `Bearer ${accessToken.token}` };
-      if (options.ifMatch) headers['If-Match'] = options.ifMatch;
-      if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-
+      const bodyText =
+        options.body === undefined
+          ? undefined
+          : options.contentType === 'application/x-www-form-urlencoded' &&
+            (typeof options.body === 'string' || options.body instanceof URLSearchParams)
+          ? String(options.body)
+          : JSON.stringify(options.body);
       let response: Response | undefined;
-      try {
-        response = await fetch(url, {
-          method,
-          headers,
-          body: options.body === undefined ? undefined : JSON.stringify(options.body),
-          signal: linked.signal,
+      const mainProcessCredential = credential as Partial<AzCliCredential>;
+      if (
+        mainProcessCredential.canRequestInMainProcess?.() &&
+        mainProcessCredential.requestInMainProcess
+      ) {
+        const brokerResponse = await withAbort(
+          () =>
+            mainProcessCredential.requestInMainProcess!({
+              url: url.href,
+              method,
+              scope,
+              tenantId: options.tenantId,
+              bodyText,
+              contentType: bodyText ? options.contentType ?? 'application/json' : undefined,
+              ifMatch: options.ifMatch,
+              timeoutMs: options.timeoutMs,
+            }),
+          linked.signal
+        );
+        response = new Response(brokerResponse.bodyText, {
+          status: brokerResponse.status,
+          headers: brokerResponse.headers,
         });
-      } catch {
-        if (linked.signal.aborted) throw linked.signal.reason;
-        if (attempt >= maxRetries) {
-          throw new AzureRequestError('Azure request failed before a response was received');
+      } else {
+        const accessToken = await withAbort(
+          () =>
+            credential.getToken(scope, { tenantId: options.tenantId, abortSignal: linked.signal }),
+          linked.signal
+        );
+        if (!accessToken?.token) throw new AzureRequestError('No access token was returned');
+        const headers: Record<string, string> = { Authorization: `Bearer ${accessToken.token}` };
+        if (options.ifMatch) headers['If-Match'] = options.ifMatch;
+        headers['x-ms-useragent'] = 'AZURECLI/2.0.0';
+        if (bodyText !== undefined)
+          headers['Content-Type'] = options.contentType ?? 'application/json';
+        try {
+          response = await fetch(url, {
+            method,
+            headers,
+            body: bodyText,
+            signal: linked.signal,
+          });
+        } catch {
+          if (linked.signal.aborted) throw linked.signal.reason;
+          if (attempt >= maxRetries) {
+            throw new AzureRequestError('Azure request failed before a response was received');
+          }
         }
       }
 

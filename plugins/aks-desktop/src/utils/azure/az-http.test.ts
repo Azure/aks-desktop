@@ -105,6 +105,32 @@ describe('waitForAzureRetry', () => {
 });
 
 describe('azRequest', () => {
+  test('brokers native requests without exposing a token to renderer fetch', async () => {
+    const requestInMainProcess = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      bodyText: JSON.stringify({ ok: true }),
+    });
+    const brokerCredential = {
+      getToken: vi.fn(() => {
+        throw new Error('raw token access is forbidden');
+      }),
+      canRequestInMainProcess: () => true,
+      requestInMainProcess,
+    };
+
+    await expect(
+      azRequest<{ ok: boolean }>({
+        url: 'https://management.azure.com/resource',
+        scope: 'https://management.core.windows.net//.default',
+        credential: brokerCredential as unknown as TokenCredential,
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(requestInMainProcess).toHaveBeenCalledOnce();
+    expect(brokerCredential.getToken).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
   test('sends If-Match on conditional writes without replacing authentication', async () => {
     mocks.fetch.mockResolvedValue(json(202));
     await azRequestRaw({
@@ -144,6 +170,7 @@ describe('azRequest', () => {
       'https://management.azure.com/subscriptions/sub-1/resourceGroups?%24top=5&api-version=2021-04-01'
     );
     expect(init.method).toBe('GET');
+    expect(init.headers['x-ms-useragent']).toBe('AZURECLI/2.0.0');
     expect(init.headers.Authorization).toBe('Bearer fake-token');
     expect(credential.getToken).toHaveBeenCalledWith(
       'https://management.azure.com/.default',
