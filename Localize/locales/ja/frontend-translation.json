@@ -297,7 +297,7 @@
   "Disabled": "無効",
   "Dismiss": "消去",
   "Disruption Mode": "中断モード",
-  "Docker Desktop requires ports in range 30000-32000.": "Docker デスクトップには、30000 から 32000 の範囲のポートが必要です。",
+  "Docker Desktop requires ports in range 30000-32000.": "Docker Desktop には、30000 から 32000 の範囲のポートが必要です。",
   "Documentation": "ドキュメント",
   "Download": "ダウンロード",
   "Drag & drop or choose kubeconfig file here": "ここに kubeconfig ファイルをドラッグ アンド ドロップするか、選択する",
