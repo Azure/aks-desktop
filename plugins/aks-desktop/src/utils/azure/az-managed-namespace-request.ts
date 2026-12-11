@@ -15,17 +15,34 @@ export type ManagedNamespaceRequestOptions = AksClusterReadOptions & {
   cloudName?: string;
 };
 
-/** Validates the namespace target and resolves its ARM URL, cloud and credential. */
-export async function managedNamespaceRequest(options: ManagedNamespaceRequestOptions) {
-  if (options.clusterType && options.clusterType !== 'aks') {
+/** Validates managed namespace target identifiers; omits subscription check when optional and undefined. */
+export function validateManagedNamespaceTarget(
+  target: {
+    subscriptionId?: string;
+    resourceGroup: string;
+    clusterName: string;
+    namespaceName: string;
+    clusterType?: AksClusterReadOptions['clusterType'];
+  },
+  requireSubscriptionId = true
+): void {
+  if (target.clusterType && target.clusterType !== 'aks') {
     throw new AzureRequestError('Managed namespace requests do not support Arc clusters');
   }
-  const { subscriptionId, resourceGroup, clusterName, namespaceName } = options;
-  if (!isValidGuid(subscriptionId)) {
+  const { subscriptionId, resourceGroup, clusterName, namespaceName } = target;
+  if (
+    (requireSubscriptionId || subscriptionId !== undefined) &&
+    (typeof subscriptionId !== 'string' || !isValidGuid(subscriptionId))
+  ) {
     throw new AzureRequestError('The subscription ID must be a GUID.');
   }
   for (const [field, value] of Object.entries({ resourceGroup, clusterName })) {
-    if (!value?.trim() || ['.', '..'].includes(value) || /[/\\]/.test(value)) {
+    if (
+      typeof value !== 'string' ||
+      !value.trim() ||
+      ['.', '..'].includes(value.trim()) ||
+      /[/\\]/.test(value)
+    ) {
       throw new AzureRequestError(
         `Invalid ${field}: expected a nonempty name without slashes, other than "." or "..".`
       );
@@ -34,6 +51,12 @@ export async function managedNamespaceRequest(options: ManagedNamespaceRequestOp
   if (typeof namespaceName !== 'string' || !K8S_DNS_LABEL_PATTERN.test(namespaceName)) {
     throw new AzureRequestError('The namespace name must be a Kubernetes DNS label.');
   }
+}
+
+/** Validates the namespace target and resolves its ARM URL, cloud and credential. */
+export async function managedNamespaceRequest(options: ManagedNamespaceRequestOptions) {
+  validateManagedNamespaceTarget(options, true);
+  const { subscriptionId, resourceGroup, clusterName, namespaceName } = options;
   const cloud =
     !options.credential && (!options.endpoint || !options.scope)
       ? await getAzureCloudEndpoints(options.cloudName, options.signal)

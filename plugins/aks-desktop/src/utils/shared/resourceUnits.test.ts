@@ -2,7 +2,19 @@
 // Licensed under the Apache 2.0.
 
 import { describe, expect, it } from 'vitest';
-import { formatCpu, formatMemory, parseCpuToMillicores, parseMemoryToBytes } from './resourceUnits';
+import {
+  addExactQuantities,
+  compareExactQuantities,
+  exactQuantityToNumber,
+  formatCpu,
+  formatMemory,
+  multiplyExactQuantity,
+  parseCpuToMillicores,
+  parseExactCpuMillicores,
+  parseExactMemoryBytes,
+  parseMemoryToBytes,
+  subtractExactQuantities,
+} from './resourceUnits';
 
 describe('parseCpuToMillicores', () => {
   it('parses millicore format', () => {
@@ -24,19 +36,34 @@ describe('parseCpuToMillicores', () => {
 
   it('parses nanocores', () => {
     expect(parseCpuToMillicores('1000000n')).toBe(1);
-    expect(parseCpuToMillicores('100n')).toBe(0);
+    expect(parseCpuToMillicores('100n')).toBe(0.0001);
   });
 
   it('parses microcores', () => {
     expect(parseCpuToMillicores('1000u')).toBe(1);
-    expect(parseCpuToMillicores('250u')).toBe(0);
+    expect(parseCpuToMillicores('250u')).toBe(0.25);
     expect(parseCpuToMillicores('1000µ')).toBe(1);
+  });
+
+  it('parses decimal SI CPU suffixes without rounding', () => {
+    expect(parseCpuToMillicores('1k')).toBe(1_000_000);
+    expect(parseCpuToMillicores('1.5k')).toBe(1_500_000);
+  });
+
+  it('preserves equivalent decimal and binary quantities exactly', () => {
+    expect(parseCpuToMillicores('1.001')).toBe(parseCpuToMillicores('1001m'));
+    expect(parseCpuToMillicores('1.001')).toBe(1001);
+    expect(parseCpuToMillicores('0.5Ki')).toBe(512_000);
   });
 
   it('returns 0 for invalid input', () => {
     expect(parseCpuToMillicores('')).toBe(0);
     expect(parseCpuToMillicores('abc')).toBe(0);
     expect(parseCpuToMillicores('m')).toBe(0);
+    expect(parseCpuToMillicores('1K')).toBe(0);
+    expect(parseCpuToMillicores('1e3m')).toBe(0);
+    expect(parseCpuToMillicores('1junk')).toBe(0);
+    expect(parseCpuToMillicores('1e')).toBe(0);
   });
 });
 
@@ -49,6 +76,19 @@ describe('parseMemoryToBytes', () => {
   it('parses Gi suffix', () => {
     expect(parseMemoryToBytes('1Gi')).toBe(1024 ** 3);
     expect(parseMemoryToBytes('2Gi')).toBe(2 * 1024 ** 3);
+  });
+
+  it('preserves fractional binary quantities', () => {
+    expect(parseMemoryToBytes('256.5Mi')).toBe(256.5 * 1024 ** 2);
+    expect(parseMemoryToBytes('262656Ki')).toBe(256.5 * 1024 ** 2);
+    expect(parseMemoryToBytes('1000000000000000u')).toBe(1e9);
+    expect(parseMemoryToBytes('1000000000000000000n')).toBe(1e9);
+  });
+
+  it('parses signed decimals, leading decimals, and exponents', () => {
+    expect(parseMemoryToBytes('+512Mi')).toBe(512 * 1024 ** 2);
+    expect(parseMemoryToBytes('.5Gi')).toBe(0.5 * 1024 ** 3);
+    expect(parseMemoryToBytes('1e9')).toBe(1e9);
   });
 
   it('parses Ki suffix', () => {
@@ -75,9 +115,17 @@ describe('parseMemoryToBytes', () => {
     expect(parseMemoryToBytes('1E')).toBe(1000 ** 6);
   });
 
+  it('preserves equivalent decimal quantities exactly', () => {
+    expect(parseMemoryToBytes('1001M')).toBe(parseMemoryToBytes('1.001G'));
+    expect(parseMemoryToBytes('1001M')).toBe(1_001_000_000);
+  });
+
   it('returns 0 for invalid input', () => {
     expect(parseMemoryToBytes('')).toBe(0);
     expect(parseMemoryToBytes('abc')).toBe(0);
+    expect(parseMemoryToBytes('1K')).toBe(0);
+    expect(parseMemoryToBytes('1e3Mi')).toBe(0);
+    expect(parseMemoryToBytes('1e308Mi')).toBe(0);
   });
 });
 
@@ -131,5 +179,69 @@ describe('formatCpu', () => {
   it('falls back to millicores for non-round values', () => {
     expect(formatCpu(1234)).toBe('1234m');
     expect(formatCpu(1001)).toBe('1001m');
+  });
+});
+
+describe('exact quantity arithmetic', () => {
+  it('handles mixed-sign addition, subtraction, and exact cancellation to zero', () => {
+    const pos500 = parseExactCpuMillicores('500m');
+    const neg200 = parseExactCpuMillicores('-200m');
+    const neg700 = parseExactCpuMillicores('-700m');
+    const neg500 = parseExactCpuMillicores('-500m');
+
+    expect(exactQuantityToNumber(addExactQuantities(pos500, neg200))).toBe(300);
+    expect(exactQuantityToNumber(addExactQuantities(pos500, neg700))).toBe(-200);
+    expect(addExactQuantities(pos500, neg500)).toEqual({ sign: 0, digits: '0', scale: 0 });
+    expect(exactQuantityToNumber(subtractExactQuantities(neg200, pos500))).toBe(-700);
+    expect(exactQuantityToNumber(subtractExactQuantities(neg200, neg700))).toBe(500);
+  });
+
+  it('preserves precision across widely separated scales', () => {
+    const oneEi = parseExactMemoryBytes('1Ei');
+    const oneByte = parseExactMemoryBytes('1');
+    const oneNanoCpu = parseExactCpuMillicores('1n');
+    const oneKiloCpu = parseExactCpuMillicores('1k');
+
+    expect(compareExactQuantities(addExactQuantities(oneEi, oneByte), oneEi)).toBe(1);
+    expect(
+      compareExactQuantities(
+        subtractExactQuantities(addExactQuantities(oneEi, oneByte), oneEi),
+        oneByte
+      )
+    ).toBe(0);
+    expect(compareExactQuantities(addExactQuantities(oneKiloCpu, oneNanoCpu), oneKiloCpu)).toBe(1);
+    expect(
+      compareExactQuantities(
+        subtractExactQuantities(addExactQuantities(oneKiloCpu, oneNanoCpu), oneKiloCpu),
+        oneNanoCpu
+      )
+    ).toBe(0);
+  });
+
+  it('handles fractional, negative, zero, and non-finite multipliers', () => {
+    const halfCore = parseExactCpuMillicores('500m');
+
+    expect(exactQuantityToNumber(multiplyExactQuantity(halfCore, 0.5))).toBe(250);
+    expect(exactQuantityToNumber(multiplyExactQuantity(halfCore, -2))).toBe(-1000);
+    expect(exactQuantityToNumber(multiplyExactQuantity(halfCore, -0.25))).toBe(-125);
+    expect(multiplyExactQuantity(halfCore, 0)).toEqual({ sign: 0, digits: '0', scale: 0 });
+    expect(multiplyExactQuantity(halfCore, Number.NaN)).toEqual({ sign: 0, digits: '0', scale: 0 });
+    expect(multiplyExactQuantity(halfCore, Number.POSITIVE_INFINITY)).toEqual({
+      sign: 0,
+      digits: '0',
+      scale: 0,
+    });
+    expect(multiplyExactQuantity(halfCore, Number.NEGATIVE_INFINITY)).toEqual({
+      sign: 0,
+      digits: '0',
+      scale: 0,
+    });
+  });
+
+  it('falls back to 0 on overflow and formats sub-unit decimals in exactQuantityToNumber', () => {
+    expect(exactQuantityToNumber({ sign: 1, digits: '1', scale: 310 })).toBe(0);
+    expect(exactQuantityToNumber({ sign: -1, digits: '1', scale: 310 })).toBe(0);
+    expect(exactQuantityToNumber({ sign: 1, digits: '25', scale: -4 })).toBe(0.0025);
+    expect(exactQuantityToNumber({ sign: -1, digits: '125', scale: -2 })).toBe(-1.25);
   });
 });
