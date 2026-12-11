@@ -11,3 +11,5 @@
 8354 source 8354-headlamp-upstream-kubeconfig-null-collections.patch
 8518 source 8518-headlamp-upstream-kubeconfig-null-contexts.patch
 8519 source 8519-headlamp-upstream-cluster-delete-handler.patch
+8822 source 8822-headlamp-upstream-plugin-translation.patch
+8823 source 8823-headlamp-upstream-cluster-default-status.patch
