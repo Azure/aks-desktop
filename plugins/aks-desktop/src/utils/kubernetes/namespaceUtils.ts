@@ -2,10 +2,12 @@
 // Licensed under the Apache 2.0.
 
 import { K8s } from '@kinvolk/headlamp-plugin/lib';
-import { apply } from '@kinvolk/headlamp-plugin/lib/ApiProxy';
-import type { ApiClient } from '@kinvolk/headlamp-plugin/lib/lib/k8s/api/v1/factories';
+import {
+  type ApiClient,
+  resourceDefToApiFactory,
+} from '@kinvolk/headlamp-plugin/lib/lib/k8s/api/v1/factories';
 import type { KubeNamespace } from '@kinvolk/headlamp-plugin/lib/lib/k8s/namespace';
-import { runCommandAsync } from '../azure/az-cli-core';
+import { updateManagedNamespace } from '../azure/az-namespaces';
 import {
   PROJECT_ID_LABEL,
   PROJECT_MANAGED_BY_LABEL,
@@ -17,6 +19,32 @@ import {
   generateNamespaceManifestObjects,
   type GenerateNamespaceManifestOptions,
 } from './namespaceManifest';
+
+async function applyCancellable(
+  object: Record<string, any>,
+  clusterName: string,
+  signal?: AbortSignal
+) {
+  signal?.throwIfAborted();
+  const body = {
+    ...object,
+    metadata: { ...(object.metadata as Record<string, unknown>) },
+  };
+  const endpoint = await resourceDefToApiFactory(body as any, clusterName);
+  signal?.throwIfAborted();
+
+  const resourceVersion = body.metadata.resourceVersion;
+  delete body.metadata.resourceVersion;
+  try {
+    return await endpoint.post(body as any, {}, clusterName);
+  } catch (error) {
+    const status = (error as { status?: number })?.status;
+    if (status !== 409 && status !== 403) throw error;
+    signal?.throwIfAborted();
+    body.metadata.resourceVersion = resourceVersion;
+    return endpoint.put(body as any, {}, clusterName);
+  }
+}
 
 /**
  * Fetches a namespace object via the Headlamp K8s API.
@@ -77,7 +105,7 @@ export async function createNamespaceAsProject(
  * NetworkPolicy + RoleBindings) to a cluster via the Headlamp K8s API.
  *
  * This is the AKS Hybrid & Edge (Arc) counterpart to `createManagedNamespace`
- * (`az aks namespace add`): Arc clusters have no `az aks namespace` surface, so
+ * (ARM managed namespaces): Arc clusters have no managed namespace resource, so
  * the same wizard inputs are turned into native objects and applied through the
  * cluster's kubeconfig context.
  *
@@ -101,12 +129,13 @@ export async function createNamespaceAsProject(
  */
 export async function applyNamespaceManifest(
   clusterName: string,
-  options: GenerateNamespaceManifestOptions
+  options: GenerateNamespaceManifestOptions & { signal?: AbortSignal }
 ): Promise<{ success: boolean; error?: string }> {
   const objects = generateNamespaceManifestObjects(options);
 
   for (const obj of objects) {
     try {
+      options.signal?.throwIfAborted();
       if (obj.kind === 'Namespace') {
         // Create-only for the Namespace itself. `apply` is create-or-update, which
         // would silently adopt a namespace someone else owns — stamping it with
@@ -119,7 +148,7 @@ export async function applyNamespaceManifest(
           clusterName
         );
       } else {
-        await apply(obj as any, clusterName);
+        await applyCancellable(obj as any, clusterName, options.signal);
       }
     } catch (error) {
       const kind = (obj.kind as string) || 'resource';
@@ -136,8 +165,8 @@ export async function applyNamespaceManifest(
  * Applies AKS Desktop project labels to an existing namespace.
  *
  * For managed namespaces (those with subscriptionId/resourceGroup), labels are applied
- * via `az aks namespace update` because AKS admission webhooks block direct K8s API
- * label updates on managed namespaces.
+ * via the ARM managed namespace resource because AKS admission webhooks block direct
+ * K8s API label updates on managed namespaces.
  *
  * For regular namespaces, labels are applied via the K8s API.
  */
@@ -159,25 +188,13 @@ export async function applyProjectLabels(options: {
       `${RESOURCE_GROUP_LABEL}=${resourceGroup}`,
     ];
 
-    const { stderr } = await runCommandAsync('az', [
-      'aks',
-      'namespace',
-      'update',
-      '--resource-group',
+    await updateManagedNamespace({
       resourceGroup,
-      '--cluster-name',
       clusterName,
-      '--name',
       namespaceName,
-      '--subscription',
       subscriptionId,
-      '--labels',
-      ...labelPairs,
-    ]);
-
-    if (stderr && stderr.includes('ERROR')) {
-      throw new Error(stderr);
-    }
+      labels: Object.fromEntries(labelPairs.map(pair => pair.split('=', 2))),
+    });
   } else {
     const nsData = await fetchNamespaceData(namespaceName, clusterName);
 

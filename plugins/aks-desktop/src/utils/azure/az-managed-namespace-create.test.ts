@@ -6,7 +6,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
   checkNamespaceStatus,
   createManagedNamespace,
+  getManagedNamespaceDetails,
+  getManagedNamespaces,
   type ManagedNamespaceCreation,
+  updateManagedNamespace,
 } from './az-namespaces';
 
 const command = vi.hoisted(() => vi.fn());
@@ -43,6 +46,85 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   expect(command).not.toHaveBeenCalled();
+});
+
+test('lists and reads managed namespaces through ARM without Azure CLI', async () => {
+  fetchMock
+    .mockResolvedValueOnce(
+      json({
+        value: [{ name: 'one' }, { name: 'two' }, {}],
+      })
+    )
+    .mockResolvedValueOnce(json({ name: 'one', properties: { provisioningState: 'Succeeded' } }));
+
+  await expect(
+    getManagedNamespaces({
+      clusterName: options.clusterName,
+      resourceGroup: options.resourceGroup,
+      subscriptionId: options.subscriptionId,
+      credential: options.credential,
+      endpoint: options.endpoint,
+    })
+  ).resolves.toEqual(['one', 'two']);
+  await expect(
+    getManagedNamespaceDetails({
+      clusterName: options.clusterName,
+      resourceGroup: options.resourceGroup,
+      namespaceName: 'one',
+      subscriptionId: options.subscriptionId,
+      credential: options.credential,
+      endpoint: options.endpoint,
+    })
+  ).resolves.toMatchObject({ name: 'one' });
+
+  expect(methods()).toEqual(['GET', 'GET']);
+  expect(String(fetchMock.mock.calls[0][0])).toContain('/managedNamespaces?api-version=');
+});
+
+test('updates managed namespace state and labels through ARM without Azure CLI', async () => {
+  fetchMock
+    .mockResolvedValueOnce(
+      json({
+        id: 'namespace-id',
+        location: 'eastus2',
+        properties: {
+          labels: { existing: 'value' },
+          defaultResourceQuota: { cpuRequest: '100m', memoryRequest: '64Mi' },
+          defaultNetworkPolicy: { ingress: 'AllowAll' },
+          provisioningState: 'Succeeded',
+        },
+      })
+    )
+    .mockResolvedValueOnce(
+      json({
+        properties: { provisioningState: 'Succeeded' },
+      })
+    );
+
+  await updateManagedNamespace({
+    ...options,
+    cpuLimit: 2000,
+    ingressPolicy: 'DenyAll',
+    labels: { project: 'demo' },
+  });
+
+  expect(methods()).toEqual(['GET', 'PUT']);
+  expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+    location: 'eastus2',
+    properties: {
+      adoptionPolicy: 'Never',
+      deletePolicy: 'Keep',
+      labels: { existing: 'value', project: 'demo' },
+      annotations: {},
+      defaultResourceQuota: {
+        cpuRequest: '250m',
+        cpuLimit: '2000m',
+        memoryRequest: '128Mi',
+        memoryLimit: '1536Mi',
+      },
+      defaultNetworkPolicy: { ingress: 'DenyAll' },
+    },
+  });
 });
 
 test('writes the parent location, project metadata, quotas and policies to the named namespace', async () => {

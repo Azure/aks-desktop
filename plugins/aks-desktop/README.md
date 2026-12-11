@@ -74,6 +74,19 @@ reports cleanup failures. Default Azure Monitor workspaces and their groups may
 be shared with other clusters, so they are retained even if the run creates them.
 Do not delete those shared resources without checking their other consumers.
 
+## Azure sign-in and reloads
+
+Native Azure credentials remain in memory and require sign-in again after an app
+reload. The plugin stores only a non-secret policy to prevent silently switching
+to an unrelated Azure CLI account after native sign-in or sign-out. A fresh
+installation still supports the existing CLI account, and the CLI sign-in option
+can explicitly restore CLI fallback.
+
+If application storage is unavailable, implicit CLI fallback is blocked and
+native sign-in cannot start safely. If storage fails during sign-out, the
+in-memory session is cleared but the policy may not survive a reload; sign out
+of Azure CLI manually and restore application storage.
+
 ## Command policy
 
 The plugin requests commands through `pluginRunCommand`, but it does not define

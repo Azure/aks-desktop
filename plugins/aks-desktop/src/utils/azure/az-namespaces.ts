@@ -1,9 +1,11 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 import type { NamespaceTrafficPolicy } from '../kubernetes/namespaceManifest';
-import { debugLog, getErrorMessage, isAzError, needsRelogin, runCommandAsync } from './az-cli-core';
+import { getErrorMessage } from './az-cli-core';
 import {
   ARM_ENDPOINT,
+  azListAll,
+  azRequest,
   type AzRequestOptions,
   azRequestRaw,
   type AzResponse,
@@ -17,117 +19,29 @@ import {
   type ManagedNamespaceDeleteOptions,
 } from './az-managed-namespace-delete';
 import {
+  managedNamespaceCollectionRequest,
+  type ManagedNamespaceCollectionRequestOptions,
   managedNamespaceRequest,
   type ManagedNamespaceRequestOptions,
 } from './az-managed-namespace-request';
 
-export async function getManagedNamespaces(options: {
-  clusterName: string;
-  resourceGroup: string;
-  subscriptionId: string;
-}): Promise<string[]> {
-  const { clusterName, resourceGroup, subscriptionId } = options;
-
-  const args = [
-    'aks',
-    'namespace',
-    'list',
-    '--cluster-name',
-    clusterName,
-    '--resource-group',
-    resourceGroup,
-  ];
-
-  // Add subscription if provided
-  if (subscriptionId) {
-    args.push('--subscription', subscriptionId);
-  }
-
-  args.push('--output', 'json');
-
-  debugLog('Getting managed namespaces:', 'az', args.join(' '));
-
-  const { stdout, stderr } = await runCommandAsync('az', args);
-
-  if (stderr && needsRelogin(stderr)) {
-    throw new Error('Authentication required. Please log in to Azure CLI: az login');
-  }
-
-  if (stderr && isAzError(stderr)) {
-    throw new Error(`Failed to get managed namespaces: ${stderr}`);
-  }
-
-  try {
-    const result = JSON.parse(stdout || '[]');
-
-    // Extract namespace names from the response
-    if (Array.isArray(result)) {
-      return result.map((ns: any) => ns.name || ns).filter(Boolean);
-    }
-
-    // If it's an object with a namespaces property
-    if (result.namespaces && Array.isArray(result.namespaces)) {
-      return result.namespaces.map((ns: any) => ns.name || ns).filter(Boolean);
-    }
-
-    return [];
-  } catch (error) {
-    throw new Error(`Failed to parse managed namespaces response: ${error}`);
-  }
+export async function getManagedNamespaces(
+  options: ManagedNamespaceCollectionRequestOptions
+): Promise<string[]> {
+  const request = await managedNamespaceCollectionRequest(options);
+  const namespaces = await azListAll<{ name?: string }>({
+    ...request,
+    requireValueArray: true,
+  });
+  return namespaces.flatMap(namespace =>
+    typeof namespace.name === 'string' && namespace.name ? [namespace.name] : []
+  );
 }
 
-export async function getManagedNamespaceDetails(options: {
-  clusterName: string;
-  resourceGroup: string;
-  namespaceName: string;
-  subscriptionId?: string;
-}): Promise<any> {
-  const { clusterName, resourceGroup, namespaceName, subscriptionId } = options;
-
-  const args = [
-    'aks',
-    'namespace',
-    'show',
-    '--cluster-name',
-    clusterName,
-    '--resource-group',
-    resourceGroup,
-    '--name',
-    namespaceName,
-  ];
-
-  // Add subscription if provided
-  if (subscriptionId) {
-    args.push('--subscription', subscriptionId);
-  }
-
-  args.push('--output', 'json');
-
-  debugLog('Getting managed namespace details:', 'az', args.join(' '));
-
-  const { stdout, stderr } = await runCommandAsync('az', args);
-
-  if (stderr && needsRelogin(stderr)) {
-    throw new Error('Authentication required. Please log in to Azure CLI: az login');
-  }
-
-  if (stderr && isAzError(stderr)) {
-    console.error('Failed to get managed namespace details:', stderr);
-    throw new Error(`Failed to get managed namespace details: ${stderr}`);
-  }
-
-  try {
-    const result = JSON.parse(stdout || '{}');
-
-    // Return the full namespace object which typically includes:
-    // - metadata: { name, labels, annotations, creationTimestamp, resourceVersion }
-    // - spec: { ... }
-    // - status: { ... }
-    return result;
-  } catch (error) {
-    console.error('Failed to parse managed namespace details response:', error);
-    throw new Error(`Failed to parse managed namespace details: ${error}`);
-  }
+export async function getManagedNamespaceDetails(
+  options: ManagedNamespaceRequestOptions
+): Promise<any> {
+  return azRequest(await managedNamespaceRequest(options));
 }
 
 export async function updateManagedNamespace(options: {
@@ -140,97 +54,53 @@ export async function updateManagedNamespace(options: {
   memoryLimit?: number; // MiB
   ingressPolicy?: 'AllowAll' | 'AllowSameNamespace' | 'DenyAll';
   egressPolicy?: 'AllowAll' | 'AllowSameNamespace' | 'DenyAll';
-  subscriptionId?: string;
+  subscriptionId: string;
   noWait?: boolean;
+  labels?: Record<string, string>;
 }): Promise<any> {
-  const {
-    clusterName,
-    resourceGroup,
-    namespaceName,
-    cpuRequest,
-    cpuLimit,
-    memoryRequest,
-    memoryLimit,
-    ingressPolicy,
-    egressPolicy,
-    subscriptionId,
-    noWait,
-  } = options;
-
-  const args: string[] = [
-    'aks',
-    'namespace',
-    'update',
-    '--cluster-name',
-    clusterName,
-    '--resource-group',
-    resourceGroup,
-    '--name',
-    namespaceName,
-  ];
-
-  const toMillicores = (v?: number) => (typeof v === 'number' ? `${v}m` : undefined);
-  const toMiB = (v?: number) => (typeof v === 'number' ? `${v}Mi` : undefined);
-
-  const maybePush = (flag: string, value?: string) => {
-    if (value) {
-      args.push(flag, value);
-    }
-  };
-
-  maybePush('--cpu-request', toMillicores(cpuRequest));
-  maybePush('--cpu-limit', toMillicores(cpuLimit));
-  maybePush('--memory-request', toMiB(memoryRequest));
-  maybePush('--memory-limit', toMiB(memoryLimit));
-  maybePush('--ingress-policy', ingressPolicy as string | undefined);
-  maybePush('--egress-policy', egressPolicy as string | undefined);
-
-  // Re-pass existing labels to pass into az namespace update command
-  // so the ARM PUT doesn't wipe them.
-  try {
-    const current = await getManagedNamespaceDetails({
-      clusterName,
-      resourceGroup,
-      namespaceName,
-      subscriptionId,
-    });
-    const labels = current?.properties?.labels ?? current?.labels;
-    const entries = labels && typeof labels === 'object' ? Object.entries(labels) : [];
-    if (entries.length > 0) {
-      args.push('--labels', ...entries.map(([k, v]) => `${k}=${v}`));
-    }
-  } catch (error) {
-    throw new Error(
-      `Failed to read existing namespace labels before update; aborting to avoid wiping labels: ${getErrorMessage(
-        error
-      )}`
-    );
+  const request = await managedNamespaceRequest(options);
+  const current = await azRequest<Record<string, any>>(request);
+  const properties = current?.properties ?? {};
+  const toMillicores = (value?: number) => (typeof value === 'number' ? `${value}m` : undefined);
+  const toMiB = (value?: number) => (typeof value === 'number' ? `${value}Mi` : undefined);
+  const quota = properties.defaultResourceQuota ?? {};
+  const networkPolicy = properties.defaultNetworkPolicy ?? {};
+  const updated = await azRequestRaw<Record<string, any>>({
+    ...request,
+    method: 'PUT',
+    body: {
+      location: current.location,
+      properties: {
+        adoptionPolicy: properties.adoptionPolicy ?? 'Never',
+        deletePolicy: properties.deletePolicy ?? 'Keep',
+        labels: { ...(properties.labels ?? {}), ...(options.labels ?? {}) },
+        annotations: properties.annotations ?? {},
+        defaultResourceQuota: {
+          ...quota,
+          ...(toMillicores(options.cpuRequest) && { cpuRequest: toMillicores(options.cpuRequest) }),
+          ...(toMillicores(options.cpuLimit) && { cpuLimit: toMillicores(options.cpuLimit) }),
+          ...(toMiB(options.memoryRequest) && { memoryRequest: toMiB(options.memoryRequest) }),
+          ...(toMiB(options.memoryLimit) && { memoryLimit: toMiB(options.memoryLimit) }),
+        },
+        defaultNetworkPolicy: {
+          ...networkPolicy,
+          ...(options.ingressPolicy && { ingress: options.ingressPolicy }),
+          ...(options.egressPolicy && { egress: options.egressPolicy }),
+        },
+      },
+    },
+  });
+  if (options.noWait) return updated.data;
+  const completion = await waitForNamespaceCreation(
+    request,
+    updated.headers.get('azure-asyncoperation'),
+    {},
+    updated
+  );
+  if (!completion.success) {
+    throw new Error(completion.error ?? 'Failed to update managed namespace');
   }
-
-  if (subscriptionId) {
-    args.push('--subscription', subscriptionId);
-  }
-  if (noWait) {
-    args.push('--no-wait');
-  }
-
-  args.push('--output', 'json');
-
-  const { stdout, stderr } = await runCommandAsync('az', args);
-
-  if (stderr && needsRelogin(stderr)) {
-    throw new Error('Authentication required. Please log in to Azure CLI: az login');
-  }
-  if (stderr && isAzError(stderr)) {
-    throw new Error(`Failed to update managed namespace: ${stderr}`);
-  }
-
-  try {
-    return JSON.parse(stdout || '{}');
-  } catch {
-    // Some updates might not return a body; return empty object on success
-    return {};
-  }
+  return updated.data;
 }
 
 /** Deletes the ARM resource without changing its Keep or Delete policy. */
