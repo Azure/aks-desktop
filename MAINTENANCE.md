@@ -428,12 +428,15 @@ English source files are collected into `Localize/locales/en/`, and OneLocBuild
 produces translated files into `Localize/locales/{lang}/`. The
 `Localize/LocProject.json` file configures this pipeline.
 
-The covered sources are the installed Headlamp frontend,
-`plugins/aks-desktop/`, `plugins/aks-desktop-theme/`, `plugins/plugin-catalog/`, the staged `ai-assistant`
-release, and the external `keda`, `cert-manager`, and `prometheus` plugins.
+The covered sources are the installed Headlamp frontend, `plugins/aks-desktop/`,
+`plugins/aks-desktop-theme/`, `plugin-catalog`, the staged `ai-assistant` release,
+and the external `keda`, `cert-manager`, and `prometheus` plugins.
 
 AI Assistant is staged from the pinned GitHub release before collection, and
 AKS-managed translations are overlaid onto that release before packaging.
+The catalog uses the vendored locales while its `headlamp.plugins` entry in
+`package.json` specifies source. With a release archive entry, it instead
+collects from the staged catalog and receives the same packaging overlay.
 Other external plugins live in the separate Headlamp plugins repository,
 expected as a sibling checkout at `../plugins`. Override the location with the
 `HEADLAMP_PLUGINS_DIR` environment variable. Missing external sources are
