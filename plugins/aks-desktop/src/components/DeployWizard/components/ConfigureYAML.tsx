@@ -24,16 +24,22 @@ export default function ConfigureYAML({
   const { t } = useTranslation();
 
   return (
-    <>
-      <Typography variant="h6" component="h2" gutterBottom>
+    <Box
+      sx={{
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      <Typography variant="h6" component="h2" gutterBottom sx={{ flexShrink: 0 }}>
         {t('Kubernetes YAML')}
       </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2, flexShrink: 0 }}>
         {t(
           'Add one or more Kubernetes manifests. Upload files to populate the editor or paste/edit directly below.'
         )}
       </Typography>
-      <Box sx={{ display: 'flex', gap: 2, mb: 1 }}>
+      <Box sx={{ display: 'flex', gap: 2, mb: 1, flexShrink: 0 }}>
         <label>
           <input
             type="file"
@@ -41,7 +47,8 @@ export default function ConfigureYAML({
             multiple
             style={{ display: 'none' }}
             onChange={async e => {
-              const files = Array.from(e.target.files || []);
+              const input = e.currentTarget;
+              const files = Array.from(input.files || []);
               if (files.length === 0) return;
               const readers = files.map(
                 file =>
@@ -57,7 +64,7 @@ export default function ConfigureYAML({
               const combined = results.map(r => `# ${r.name}\n${r.content}`).join('\n---\n');
               onYamlChange(`${yamlEditorValue}${separator}${combined}`);
               onYamlErrorChange(null);
-              e.currentTarget.value = '';
+              input.value = '';
             }}
           />
           <Button component="span" variant="outlined">
@@ -82,10 +89,13 @@ export default function ConfigureYAML({
           borderColor: 'divider',
           borderRadius: 1,
           overflow: 'hidden',
+          flex: 1,
+          minHeight: 200,
+          display: 'flex',
         }}
       >
         <MonacoEditor
-          height="45vh"
+          height="100%"
           language="yaml"
           value={yamlEditorValue}
           onChange={val => onYamlChange(val || '')}
@@ -128,10 +138,10 @@ export default function ConfigureYAML({
            when it is dynamically injected into the DOM (assertive live region), without
            the user needing to navigate to it.
            MDN: https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/alert_role */
-        <Typography role="alert" variant="body2" color="error" sx={{ mt: 1 }}>
+        <Typography role="alert" variant="body2" color="error" sx={{ mt: 1, flexShrink: 0 }}>
           {yamlError}
         </Typography>
       )}
-    </>
+    </Box>
   );
 }
