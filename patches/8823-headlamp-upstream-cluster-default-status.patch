@@ -1,0 +1,192 @@
+From 8185033a2392f67e91d99585190305d7a58cd492 Mon Sep 17 00:00:00 2001
+From: gambtho <Thomas.Gamble@microsoft.com>
+Date: Fri, 27 Nov 2026 17:18:03 +0000
+Subject: [PATCH] frontend: ClusterTable: Pass defaultStatus to status
+ callbacks
+
+A registerClusterStatus callback can only replace the Status cell. A
+plugin that wants to add something to the status, such as a marker for
+some clusters, has to drop Headlamp's own status with it: Active, the
+Connect action, Connecting and the auth errors.
+
+Each callback now also gets defaultStatus, the element the cell would
+show if the callback returned null. That is the rest of the chain:
+the next callback that handles the cluster, or Headlamp's default
+status. Passing the rest of the chain rather than only Headlamp's
+default means a plugin that wraps the status keeps the normal
+fall-through for later plugins instead of skipping them. It mirrors
+defaultContent for the Home empty state.
+
+Callbacks that ignore the prop, and null fall-through, work as before.
+The element is only rendered if the callback uses it, so the chain is
+still expanded lazily, and a later callback that throws still falls
+through inside the wrapper. The prop is optional in the type so plugin
+code that calls its own status function directly still type-checks.
+
+The Status column's sort and filter value is unchanged and still uses
+Headlamp's own status value; the docs now say so.
+---
+ .../App/Home/ClusterStatus.test.tsx           | 93 ++++++++++++++++++-
+ .../src/components/App/Home/ClusterTable.tsx  | 12 ++-
+ frontend/src/redux/clusterProviderSlice.ts    |  7 ++
+ 3 files changed, 107 insertions(+), 5 deletions(-)
+
+diff --git a/frontend/src/components/App/Home/ClusterStatus.test.tsx b/frontend/src/components/App/Home/ClusterStatus.test.tsx
+index 090d670eb..1aea32f82 100644
+--- a/frontend/src/components/App/Home/ClusterStatus.test.tsx
++++ b/frontend/src/components/App/Home/ClusterStatus.test.tsx
+@@ -15,7 +15,7 @@
+  */
+ 
+ import { configureStore } from '@reduxjs/toolkit';
+-import { render, screen } from '@testing-library/react';
++import { fireEvent, render, screen } from '@testing-library/react';
+ import { act, useReducer, useState } from 'react';
+ import { Provider } from 'react-redux';
+ import { describe, expect, it, vi } from 'vitest';
+@@ -308,3 +308,94 @@ describe('ClusterStatus — registerClusterStatus callback loop', () => {
+     expect(screen.getByTestId('hook-chip')).toBeInTheDocument();
+   });
+ });
++
++describe('ClusterStatus — defaultStatus passed to callbacks', () => {
++  it('a callback can wrap defaultStatus and Connect still works', () => {
++    const onConnect = vi.fn();
++    const wrapper: ClusterStatusComponent = ({ defaultStatus }) => (
++      <span data-testid="wrapper">
++        <span data-testid="marker">🔒</span>
++        {defaultStatus}
++      </span>
++    );
++
++    render(
++      <Provider store={makeStore([wrapper])}>
++        <ClusterStatus
++          cluster={mockCluster}
++          error={undefined}
++          isConnected={false}
++          onConnect={onConnect}
++        />
++      </Provider>
++    );
++
++    expect(screen.getByTestId('marker')).toBeInTheDocument();
++    const connect = screen.getByRole('button', { name: 'translation|Connect' });
++    expect(screen.getByTestId('wrapper')).toContainElement(connect);
++    fireEvent.click(connect);
++    expect(onConnect).toHaveBeenCalledWith('test-cluster');
++  });
++
++  it("defaultStatus is the rest of the chain: a later callback's status, else Headlamp's", () => {
++    const outer: ClusterStatusComponent = ({ defaultStatus }) => (
++      <span data-testid="outer">{defaultStatus}</span>
++    );
++    const skips: ClusterStatusComponent = () => null;
++    const inner: ClusterStatusComponent = ({ defaultStatus }) => (
++      <span data-testid="inner">{defaultStatus}</span>
++    );
++
++    render(
++      <Provider store={makeStore([outer, skips, inner])}>
++        <ClusterStatus cluster={mockCluster} {...connectedProps} />
++      </Provider>
++    );
++
++    const outerEl = screen.getByTestId('outer');
++    const innerEl = screen.getByTestId('inner');
++    expect(outerEl).toContainElement(innerEl);
++    expect(innerEl).toHaveTextContent('translation|Active');
++  });
++
++  it('a later callback that throws inside defaultStatus falls through without losing the wrapper', () => {
++    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
++    const wrapper: ClusterStatusComponent = ({ defaultStatus }) => (
++      <span data-testid="wrapper">
++        <span data-testid="marker">🔒</span>
++        {defaultStatus}
++      </span>
++    );
++    const throws: ClusterStatusComponent = () => {
++      throw new Error('callback failed');
++    };
++    const recovery: ClusterStatusComponent = () => (
++      <span data-testid="recovery-status">Recovery</span>
++    );
++
++    render(
++      <Provider store={makeStore([wrapper, throws, recovery])}>
++        <ClusterStatus cluster={mockCluster} {...connectedProps} />
++      </Provider>
++    );
++
++    expect(screen.getByTestId('marker')).toBeInTheDocument();
++    expect(screen.getByTestId('wrapper')).toContainElement(screen.getByTestId('recovery-status'));
++    consoleErrorSpy.mockRestore();
++  });
++
++  it('a callback that ignores defaultStatus still replaces the rest of the chain', () => {
++    const replaces: ClusterStatusComponent = () => <span data-testid="replaced">Mine</span>;
++    const laterSpy = vi.fn(() => <span data-testid="later">Later</span>);
++
++    render(
++      <Provider store={makeStore([replaces, laterSpy])}>
++        <ClusterStatus cluster={mockCluster} {...connectedProps} />
++      </Provider>
++    );
++
++    expect(screen.getByTestId('replaced')).toBeInTheDocument();
++    expect(screen.queryByText('translation|Active')).not.toBeInTheDocument();
++    expect(laterSpy).not.toHaveBeenCalled();
++  });
++});
+diff --git a/frontend/src/components/App/Home/ClusterTable.tsx b/frontend/src/components/App/Home/ClusterTable.tsx
+index 9b0e30413..6cd26d89f 100644
+--- a/frontend/src/components/App/Home/ClusterTable.tsx
++++ b/frontend/src/components/App/Home/ClusterTable.tsx
+@@ -172,8 +172,9 @@ interface StatusLinkProps {
+  *
+  * The rest of the chain is passed on as a single `StatusChain` element, so it
+  * is only expanded when React actually renders it: when this link's callback
+- * returns null, or when it throws. Each render therefore builds one link per
+- * callback tried, not the whole remaining chain at every link.
++ * returns null, renders its `defaultStatus`, or throws. Each render therefore
++ * builds one link per callback tried, not the whole remaining chain at every
++ * link.
+  */
+ function StatusChain(props: StatusLinkProps) {
+   const { statuses, index, fallback } = props;
+@@ -198,11 +199,14 @@ function StatusChain(props: StatusLinkProps) {
+  */
+ function ClusterStatusLink(props: StatusLinkProps) {
+   const { statuses, index, cluster, error } = props;
+-  const result = statuses[index]({ cluster, error });
++  // What this link shows when its callback returns null: the rest of the
++  // chain. Passed to the callback so it can wrap it instead of replacing it.
++  const defaultStatus = <StatusChain {...props} index={index + 1} />;
++  const result = statuses[index]({ cluster, error, defaultStatus });
+   if (result !== null && result !== undefined) {
+     return result;
+   }
+-  return <StatusChain {...props} index={index + 1} />;
++  return defaultStatus;
+ }
+ 
+ /**
+diff --git a/frontend/src/redux/clusterProviderSlice.ts b/frontend/src/redux/clusterProviderSlice.ts
+index c407bc894..a9789fd50 100644
+--- a/frontend/src/redux/clusterProviderSlice.ts
++++ b/frontend/src/redux/clusterProviderSlice.ts
+@@ -33,6 +33,13 @@ export interface MenuItemProps {
+ export interface ClusterStatusProps {
+   cluster: any;
+   error: ApiError | null | undefined;
++  /**
++   * The status shown if this callback returns null: the next registered
++   * callback's status, or Headlamp's own (with its Connect action). Render it
++   * to wrap the status rather than replace it. Headlamp always passes it;
++   * it is optional so code that calls a status callback directly still works.
++   */
++  defaultStatus?: ReactNode;
+ }
+ 
+ /** Props passed to a custom Home page cluster empty-state component. */

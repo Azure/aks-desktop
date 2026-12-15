@@ -84,6 +84,8 @@ The current stack is rebased onto Headlamp main at
 | `8329` | [Activity renderer test timer isolation, kubernetes-sigs/headlamp#8329](https://github.com/kubernetes-sigs/headlamp/pull/8329) | `6f0a49b49cd701b10408e19c8c5d820636e6e8f5` |
 | `8518` | [Kubeconfig null contexts, PR #8518](https://github.com/kubernetes-sigs/headlamp/pull/8518) | `946c24c7b0541c1ddabb1691e58a9c07ee87d99d` (merged upstream in `1cd5ad766eae562129942927e9e252aea3ae2a9c`, after the pin) |
 | `8519` | [Plugin cluster delete handler, PR #8519](https://github.com/kubernetes-sigs/headlamp/pull/8519) | `ad4ef506e0762f892153f53fedb01cd5922fbbc5` (rebased onto `7505`, which keeps the built-in Delete beside plugin menu items) |
+| `8822` | [Plugin translation for non-React code, PR #8822](https://github.com/kubernetes-sigs/headlamp/pull/8822) | `e3008e0a2f6ed75a974258e986eebf33d6282b46` (merged upstream in `14eeffdf0bf7db84551565c43883d69fbd89f758`, after the pin; docs, example plugin and `headlamp-plugin` package hunks dropped; `pluginLib` snapshot adapted) |
+| `8823` | [Cluster status `defaultStatus`, PR #8823](https://github.com/kubernetes-sigs/headlamp/pull/8823) | `37134ee859254424d55e00d81c0150a2283b4933` (merged upstream in `656479b62951279e48ec0a4ec7bf3dafe7f10627`, after the pin; adapted on top of `5681`; generated API docs and registry JSDoc dropped) |
 
 Patches `0072` (PR #7958), `7685`, `7712`, `7726`, `7727`, `7731`, `7744`, and
 `7746` are included in this pin and no longer carried. Keep each numbered

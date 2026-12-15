@@ -8016,10 +8016,10 @@ index 3e4942e0fa7f1b60f04ee95a59ca3d254a813e6b..e96aed55d908e96218c1f8abb299c70b
          onConfirm={() => {
 diff --git a/source/frontend/src/components/App/Home/ClusterStatus.test.tsx b/source/frontend/src/components/App/Home/ClusterStatus.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..090d670eba0521b3e4fd40c3fc85a66d4b6c7301
+index 0000000000000000000000000000000000000000..1aea32f82999e22b271e1287304f365d3617d3c1
 --- /dev/null
 +++ b/source/frontend/src/components/App/Home/ClusterStatus.test.tsx
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,401 @@
 +/*
 + * Copyright 2025 The Kubernetes Authors
 + *
@@ -8037,7 +8037,7 @@ index 0000000000000000000000000000000000000000..090d670eba0521b3e4fd40c3fc85a66d
 + */
 +
 +import { configureStore } from '@reduxjs/toolkit';
-+import { render, screen } from '@testing-library/react';
++import { fireEvent, render, screen } from '@testing-library/react';
 +import { act, useReducer, useState } from 'react';
 +import { Provider } from 'react-redux';
 +import { describe, expect, it, vi } from 'vitest';
@@ -8330,6 +8330,97 @@ index 0000000000000000000000000000000000000000..090d670eba0521b3e4fd40c3fc85a66d
 +    expect(screen.getByTestId('hook-chip')).toBeInTheDocument();
 +  });
 +});
++
++describe('ClusterStatus — defaultStatus passed to callbacks', () => {
++  it('a callback can wrap defaultStatus and Connect still works', () => {
++    const onConnect = vi.fn();
++    const wrapper: ClusterStatusComponent = ({ defaultStatus }) => (
++      <span data-testid="wrapper">
++        <span data-testid="marker">🔒</span>
++        {defaultStatus}
++      </span>
++    );
++
++    render(
++      <Provider store={makeStore([wrapper])}>
++        <ClusterStatus
++          cluster={mockCluster}
++          error={undefined}
++          isConnected={false}
++          onConnect={onConnect}
++        />
++      </Provider>
++    );
++
++    expect(screen.getByTestId('marker')).toBeInTheDocument();
++    const connect = screen.getByRole('button', { name: 'translation|Connect' });
++    expect(screen.getByTestId('wrapper')).toContainElement(connect);
++    fireEvent.click(connect);
++    expect(onConnect).toHaveBeenCalledWith('test-cluster');
++  });
++
++  it("defaultStatus is the rest of the chain: a later callback's status, else Headlamp's", () => {
++    const outer: ClusterStatusComponent = ({ defaultStatus }) => (
++      <span data-testid="outer">{defaultStatus}</span>
++    );
++    const skips: ClusterStatusComponent = () => null;
++    const inner: ClusterStatusComponent = ({ defaultStatus }) => (
++      <span data-testid="inner">{defaultStatus}</span>
++    );
++
++    render(
++      <Provider store={makeStore([outer, skips, inner])}>
++        <ClusterStatus cluster={mockCluster} {...connectedProps} />
++      </Provider>
++    );
++
++    const outerEl = screen.getByTestId('outer');
++    const innerEl = screen.getByTestId('inner');
++    expect(outerEl).toContainElement(innerEl);
++    expect(innerEl).toHaveTextContent('translation|Active');
++  });
++
++  it('a later callback that throws inside defaultStatus falls through without losing the wrapper', () => {
++    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
++    const wrapper: ClusterStatusComponent = ({ defaultStatus }) => (
++      <span data-testid="wrapper">
++        <span data-testid="marker">🔒</span>
++        {defaultStatus}
++      </span>
++    );
++    const throws: ClusterStatusComponent = () => {
++      throw new Error('callback failed');
++    };
++    const recovery: ClusterStatusComponent = () => (
++      <span data-testid="recovery-status">Recovery</span>
++    );
++
++    render(
++      <Provider store={makeStore([wrapper, throws, recovery])}>
++        <ClusterStatus cluster={mockCluster} {...connectedProps} />
++      </Provider>
++    );
++
++    expect(screen.getByTestId('marker')).toBeInTheDocument();
++    expect(screen.getByTestId('wrapper')).toContainElement(screen.getByTestId('recovery-status'));
++    consoleErrorSpy.mockRestore();
++  });
++
++  it('a callback that ignores defaultStatus still replaces the rest of the chain', () => {
++    const replaces: ClusterStatusComponent = () => <span data-testid="replaced">Mine</span>;
++    const laterSpy = vi.fn(() => <span data-testid="later">Later</span>);
++
++    render(
++      <Provider store={makeStore([replaces, laterSpy])}>
++        <ClusterStatus cluster={mockCluster} {...connectedProps} />
++      </Provider>
++    );
++
++    expect(screen.getByTestId('replaced')).toBeInTheDocument();
++    expect(screen.queryByText('translation|Active')).not.toBeInTheDocument();
++    expect(laterSpy).not.toHaveBeenCalled();
++  });
++});
 diff --git a/source/frontend/src/components/App/Home/ClusterTable.test.tsx b/source/frontend/src/components/App/Home/ClusterTable.test.tsx
 index 746f7d2b74f16b9dedfa262d73c6d606009fada0..a2b923c5461775ea124e06ea725b194095d82a4c 100644
 --- a/source/frontend/src/components/App/Home/ClusterTable.test.tsx
@@ -8440,7 +8531,7 @@ index 746f7d2b74f16b9dedfa262d73c6d606009fada0..a2b923c5461775ea124e06ea725b1940
  
    it('updates the config before notifying the page after deleting a cluster', async () => {
 diff --git a/source/frontend/src/components/App/Home/ClusterTable.tsx b/source/frontend/src/components/App/Home/ClusterTable.tsx
-index 5b7c613eb47cbcb553364a51ce838737356795cd..9b0e3041383a418ae97c96bba99a00de091decf8 100644
+index 5b7c613eb47cbcb553364a51ce838737356795cd..6cd26d89fdb8f4b1c5fed7116aa96ce85536322a 100644
 --- a/source/frontend/src/components/App/Home/ClusterTable.tsx
 +++ b/source/frontend/src/components/App/Home/ClusterTable.tsx
 @@ -25,7 +25,7 @@ import {
@@ -8516,7 +8607,7 @@ index 5b7c613eb47cbcb553364a51ce838737356795cd..9b0e3041383a418ae97c96bba99a00de
  
    // Not in the auto-connect set and not yet contacted: show an explicit
    // "not connected" state with a connect action instead of the ambiguous "⋯".
-@@ -156,6 +153,100 @@ function ClusterStatus({
+@@ -156,6 +153,104 @@ function ClusterStatus({
    );
  }
  
@@ -8539,8 +8630,9 @@ index 5b7c613eb47cbcb553364a51ce838737356795cd..9b0e3041383a418ae97c96bba99a00de
 + *
 + * The rest of the chain is passed on as a single `StatusChain` element, so it
 + * is only expanded when React actually renders it: when this link's callback
-+ * returns null, or when it throws. Each render therefore builds one link per
-+ * callback tried, not the whole remaining chain at every link.
++ * returns null, renders its `defaultStatus`, or throws. Each render therefore
++ * builds one link per callback tried, not the whole remaining chain at every
++ * link.
 + */
 +function StatusChain(props: StatusLinkProps) {
 +  const { statuses, index, fallback } = props;
@@ -8565,11 +8657,14 @@ index 5b7c613eb47cbcb553364a51ce838737356795cd..9b0e3041383a418ae97c96bba99a00de
 + */
 +function ClusterStatusLink(props: StatusLinkProps) {
 +  const { statuses, index, cluster, error } = props;
-+  const result = statuses[index]({ cluster, error });
++  // What this link shows when its callback returns null: the rest of the
++  // chain. Passed to the callback so it can wrap it instead of replacing it.
++  const defaultStatus = <StatusChain {...props} index={index + 1} />;
++  const result = statuses[index]({ cluster, error, defaultStatus });
 +  if (result !== null && result !== undefined) {
 +    return result;
 +  }
-+  return <StatusChain {...props} index={index + 1} />;
++  return defaultStatus;
 +}
 +
 +/**
@@ -10448,10 +10543,17 @@ index 5872df095f9e61b7caac974004c54185a70a4969..9f921e1bf93df8d23bec9e10091999cd
    await expect(createEnv({ manifest, sourceCommit: 'source-commit' })).rejects.toThrow();
  });
 diff --git a/source/frontend/src/plugin/__snapshots__/pluginLib.snapshot b/source/frontend/src/plugin/__snapshots__/pluginLib.snapshot
-index 13483d9e8dff20ba2f1a143b0b9d381de81ba701..1e32f59da0dd0ba762b3a36de106cdf21e8f5bf3 100644
+index 13483d9e8dff20ba2f1a143b0b9d381de81ba701..7f2882c44a32c50f913ebfee9380982ed850ff4b 100644
 --- a/source/frontend/src/plugin/__snapshots__/pluginLib.snapshot
 +++ b/source/frontend/src/plugin/__snapshots__/pluginLib.snapshot
-@@ -832,8 +832,10 @@
+@@ -826,14 +826,17 @@
+   "clusterAction": [Function],
+   "default": [Function],
+   "getHeadlampAPIHeaders": [Function],
++  "getPluginTranslation": [Function],
+   "registerAddClusterProvider": [Function],
+   "registerAppBarAction": [Function],
+   "registerAppLogo": [Function],
    "registerAppTheme": [Function],
    "registerClusterChooser": [Function],
    "registerClusterEmptyState": [Function],
@@ -11294,7 +11396,7 @@ index 9bc782bbcf2cac77169372edf474e149d462628b..8229d4c8dce8515927c869674c408d6c
  describe('beforePluginStartupDeadline', () => {
    afterEach(() => {
 diff --git a/source/frontend/src/plugin/index.ts b/source/frontend/src/plugin/index.ts
-index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085ffe9baba0 100644
+index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..2f181782b1b887c15ccf3f376fe00ddfeeee0343 100644
 --- a/source/frontend/src/plugin/index.ts
 +++ b/source/frontend/src/plugin/index.ts
 @@ -53,6 +53,7 @@ import * as Utils from '../lib/util';
@@ -11312,7 +11414,8 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
 +import { captureGitHubOAuthBridge, getPluginGitHubOAuthArgValues } from './githubOAuth';
  import { Headlamp, Plugin } from './lib';
  import { changePluginLanguage, initializePluginI18n } from './pluginI18n';
- import { useTranslation } from './pluginI18n';
+-import { useTranslation } from './pluginI18n';
++import { getPluginTranslation, useTranslation } from './pluginI18n';
  import { PluginInfo } from './pluginsSlice';
  import Registry, * as registryToExport from './registry';
 -import { getInfoForRunningPlugins, identifyPackages, runPlugin, runPluginProps } from './runPlugin';
@@ -11324,7 +11427,12 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
    ApiProxy,
    ReactMonacoEditor: {
      ...ReactMonacoEditor,
-@@ -120,6 +122,18 @@ window.pluginLib = {
+@@ -116,10 +118,23 @@ window.pluginLib = {
+   Headlamp,
+   Plugin,
+   useTranslation,
++  getPluginTranslation,
+   ...registryToExport,
    Activity,
    stateless,
  };
@@ -11343,7 +11451,7 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
  
  // backwards compat.
  window.pluginLib.MuiCore = window.pluginLib.MuiMaterial;
-@@ -374,26 +388,6 @@ export function updateSettingsPackages(
+@@ -374,26 +389,6 @@ export function updateSettingsPackages(
    });
  }
  
@@ -11370,7 +11478,7 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
  const PLUGIN_LOADING_ERROR = HeadlampEventType.PLUGIN_LOADING_ERROR;
  const consoleError = console.error;
  const storeDispatch = store.dispatch;
-@@ -567,6 +561,16 @@ export async function fetchAndExecutePlugins(
+@@ -567,6 +562,16 @@ export async function fetchAndExecutePlugins(
    const sources = await sourcesPromise;
    const packageInfos = await packageInfosPromise;
    const permissionSecrets = await beforePluginStartupDeadline(permissionSecretsPromise, deadline);
@@ -11387,7 +11495,7 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
    // Update settings to include all plugin versions (by name + type)
    let updatedSettingsPackages = updateSettingsPackages(packageInfos, settingsPackages);
  
-@@ -664,6 +668,8 @@ export async function fetchAndExecutePlugins(
+@@ -664,6 +669,8 @@ export async function fetchAndExecutePlugins(
    const pluginDesktopApiSend = window?.desktopApi?.send;
    const pluginDesktopApiReceive = window?.desktopApi?.receive;
    const pluginRegisterCluster = window?.desktopApi?.registerCluster;
@@ -11396,7 +11504,7 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
    const internalRunCommand = runCommand;
    const PrivateFunction = Function;
    const internalRunPlugin = runPlugin;
-@@ -686,7 +692,7 @@ export async function fetchAndExecutePlugins(
+@@ -686,7 +693,7 @@ export async function fetchAndExecutePlugins(
          pluginPath: pluginPathsToExecute[index],
          packageName: packageInfosToExecute[index].name,
          packageVersion: packageInfosToExecute[index].version || '',
@@ -11405,7 +11513,7 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
          handleError: handlePluginRunError,
          getAllowedPermissions: (pluginName, pluginPath, secrets): Record<string, number> => {
            const secretsToReturn: Record<string, number> = {};
-@@ -712,16 +718,17 @@ export async function fetchAndExecutePlugins(
+@@ -712,16 +719,17 @@ export async function fetchAndExecutePlugins(
              secretsToReturn['runCmd-az'] = secrets['runCmd-az'];
            }
  
@@ -11428,7 +11536,7 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
            const commandCapability = findCommandCapability(
              commandCapabilities,
              packageInfosToExecute[index]
-@@ -737,6 +744,16 @@ export async function fetchAndExecutePlugins(
+@@ -737,6 +745,16 @@ export async function fetchAndExecutePlugins(
              argumentNames.push('pluginRunCommand', 'pluginPath');
              argumentValues.push(productRunCommand, pluginPath);
            }
@@ -11445,7 +11553,7 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
            const [registrationArgs, registrationValues] = getPluginClusterRegistrationArgValues(
              commandCapabilities,
              packageInfosToExecute[index],
-@@ -744,6 +761,13 @@ export async function fetchAndExecutePlugins(
+@@ -744,6 +762,13 @@ export async function fetchAndExecutePlugins(
            );
            argumentNames.push(...registrationArgs);
            argumentValues.push(...registrationValues);
@@ -11459,7 +11567,7 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
            const storageNamespace = secureStorageNamespaces[index];
            const storageCapability = storageNamespace
              ? secureStorageCapabilities[storageNamespace]
-@@ -771,7 +795,9 @@ export async function fetchAndExecutePlugins(
+@@ -771,7 +796,9 @@ export async function fetchAndExecutePlugins(
      return 0;
    });
  
@@ -11470,7 +11578,45 @@ index fe3e1166aa7e7952c4951ae661787bcb4fdc9e5f..68348959a273a37181cda113be9f085f
  
    // Initialize plugin i18n after plugins are loaded
    await initializePluginsI18n(packageInfos, pluginPaths, deadline);
-@@ -848,11 +874,11 @@ async function afterPluginsRun(
+@@ -780,13 +807,24 @@ export async function fetchAndExecutePlugins(
+ }
+ 
+ /**
+- * Initialize i18n for all plugins that have i18n configuration
++ * Initialize i18n for all plugins that have i18n configuration.
++ *
++ * @param packageInfos Metadata for the plugins being loaded.
++ * @param pluginPaths Resource directories corresponding to `packageInfos`.
++ * @param deadline Time by which plugin initialization must finish.
++ * @returns A promise that resolves after every plugin is initialized.
+  */
+ async function initializePluginsI18n(
+   packageInfos: PluginInfo[],
+   pluginPaths: string[],
+   deadline: number
+ ) {
++  // Set up language change synchronization before loading, so plugins that
++  // finish early still follow a switch made while later ones load.
++  i18next.on('languageChanged', language => {
++    changePluginLanguage(language);
++  });
++
+   for (let i = 0; i < packageInfos.length; i++) {
+     const packageInfo = packageInfos[i];
+     const pluginPath = pluginPaths[i];
+@@ -796,11 +834,6 @@ async function initializePluginsI18n(
+       deadline
+     );
+   }
+-
+-  // Set up language change synchronization
+-  i18next.on('languageChanged', language => {
+-    changePluginLanguage(language);
+-  });
+ }
+ 
+ /**
+@@ -848,11 +881,11 @@ async function afterPluginsRun(
   *
   * @returns promise with permissions secrets like { 'runCmd-minikube': 1235555 }
   */
@@ -11496,6 +11642,1486 @@ index 426528a78404180bc926b14e5c7e5614ea6ee547..77cf31747f927561d52f15f0f7044bf7
     *
     * @param appMenuFunc A function that receives the current app menu configuration and a new one. If the function returns null, the menu is not changed.
     */
+diff --git a/source/frontend/src/plugin/pluginI18n.test.ts b/source/frontend/src/plugin/pluginI18n.test.ts
+index cd3d75131e93553b0ea68be8c6456d4ad42afeee..15c3b0802aa0eeb0eb5548530abfbda9903f6206 100644
+--- a/source/frontend/src/plugin/pluginI18n.test.ts
++++ b/source/frontend/src/plugin/pluginI18n.test.ts
+@@ -15,9 +15,15 @@
+  */
+ 
+ import { render, renderHook, screen, waitFor } from '@testing-library/react';
++import i18next from 'i18next';
+ import React from 'react';
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+-import { changePluginLanguage, initializePluginI18n, useTranslation } from './pluginI18n';
++import {
++  changePluginLanguage,
++  getPluginTranslation,
++  initializePluginI18n,
++  useTranslation,
++} from './pluginI18n';
+ 
+ // Mock react-i18next so the hook can read a "current language" without a provider.
+ // Mutable so tests can simulate the app switching language.
+@@ -208,4 +214,825 @@ describe('pluginI18n', () => {
+     // The user ended up on 'fr', so the late 'de' completion must not win.
+     expect(instance?.language).toBe('fr');
+   });
++
++  describe('getPluginTranslation', () => {
++    // The plugin i18n code reads Headlamp's language from the default i18next
++    // instance, which the app switches; tests set it directly.
++    function setAppLanguage(language: string) {
++      i18next.language = language;
++      i18next.resolvedLanguage = language;
++      mainI18n.language = language;
++      mainI18n.resolvedLanguage = language;
++    }
++
++    function serveTranslations(byLocale: Record<string, Record<string, string>>) {
++      fetchSpy.mockImplementation(async (url: string) => {
++        const locale = Object.keys(byLocale).find(l => String(url).includes(`/locales/${l}/`));
++        return locale
++          ? { ok: true, status: 200, json: async () => byLocale[locale] }
++          : { ok: false, status: 404, json: async () => ({}) };
++      });
++    }
++
++    beforeEach(() => setAppLanguage('en'));
++
++    afterEach(() => {
++      i18next.language = undefined as unknown as string;
++      i18next.resolvedLanguage = undefined;
++    });
++
++    it('translates outside React and follows a later language change', async () => {
++      serveTranslations({ en: {}, de: { Hello: 'Hallo' } });
++      await initializePluginI18n(
++        'nonhook-plugin',
++        { name: 'nonhook-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/nonhook-plugin'
++      );
++
++      const t = await getPluginTranslation('nonhook-plugin');
++      expect(t('Hello')).toBe('Hello');
++
++      setAppLanguage('de');
++      await changePluginLanguage('de');
++
++      expect(t('Hello')).toBe('Hallo');
++      expect((await getPluginTranslation('nonhook-plugin'))('Hello')).toBe('Hallo');
++    });
++
++    it('waits for the current language before returning', async () => {
++      serveTranslations({ en: {}, de: { Hello: 'Hallo' } });
++      await initializePluginI18n(
++        'current-lang-plugin',
++        { name: 'current-lang-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/current-lang-plugin'
++      );
++
++      // The app is already on 'de', but no languageChanged event has reached
++      // the plugin instance yet.
++      setAppLanguage('de');
++      const t = await getPluginTranslation('current-lang-plugin');
++
++      expect(t('Hello')).toBe('Hallo');
++    });
++
++    it('creates one instance when callers ask while it is still loading', async () => {
++      let releaseEn: () => void = () => {};
++      const enLoaded = new Promise<void>(resolve => (releaseEn = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/en/')) {
++          await enLoaded;
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hello!' }) };
++      });
++
++      const startup = initializePluginI18n(
++        'concurrent-plugin',
++        { name: 'concurrent-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/concurrent-plugin'
++      );
++      const first = getPluginTranslation('concurrent-plugin');
++      const second = getPluginTranslation('concurrent-plugin');
++      const { result } = renderHook(() => useTranslation('concurrent-plugin'));
++
++      releaseEn();
++      await startup;
++      const [t1, t2] = await Promise.all([first, second]);
++      await waitFor(() => expect(result.current.ready).toBe(true));
++
++      // Every caller shares the instance startup created, so the locale is
++      // fetched once and a later language change reaches all of them.
++      expect(localeUrls(fetchSpy).filter(url => url.includes('/locales/en/'))).toHaveLength(1);
++      expect(t1('Hello')).toBe('Hello!');
++      expect(t2('Hello')).toBe('Hello!');
++
++      serveTranslations({ de: { Hello: 'Hallo' } });
++      setAppLanguage('de');
++      await changePluginLanguage('de');
++
++      expect(t1('Hello')).toBe('Hallo');
++      expect(t2('Hello')).toBe('Hallo');
++      expect(result.current.i18n?.language).toBe('de');
++    });
++
++    it('picks up a language change that happens while the instance is loading', async () => {
++      let releaseEn: () => void = () => {};
++      const enLoaded = new Promise<void>(resolve => (releaseEn = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/en/')) {
++          await enLoaded;
++          return { ok: true, status: 200, json: async () => ({}) };
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++      });
++
++      const startup = initializePluginI18n(
++        'switch-during-load-plugin',
++        { name: 'switch-during-load-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/switch-during-load-plugin'
++      );
++
++      // The user switches language before the instance exists, so Headlamp's
++      // languageChanged listener has nothing to switch yet.
++      setAppLanguage('de');
++      await changePluginLanguage('de');
++      releaseEn();
++      await startup;
++
++      const t = await getPluginTranslation('switch-during-load-plugin');
++      expect(t('Hello')).toBe('Hallo');
++    });
++
++    it('keeps waiting when the language changes again while it loads', async () => {
++      const release: Record<string, () => void> = {};
++      const held: Record<string, Promise<void>> = {};
++      for (const locale of ['de', 'fr']) {
++        held[locale] = new Promise<void>(resolve => (release[locale] = resolve));
++      }
++      const texts: Record<string, Record<string, string>> = {
++        en: {},
++        de: { Hello: 'Hallo' },
++        fr: { Hello: 'Bonjour' },
++      };
++      fetchSpy.mockImplementation(async (url: string) => {
++        const locale = Object.keys(texts).find(l => String(url).includes(`/locales/${l}/`))!;
++        await held[locale];
++        return { ok: true, status: 200, json: async () => texts[locale] };
++      });
++
++      await initializePluginI18n(
++        'superseded-plugin',
++        { name: 'superseded-plugin', headlamp: { i18n: ['en', 'de', 'fr'] } },
++        '/plugins/superseded-plugin'
++      );
++
++      setAppLanguage('de');
++      // Read the text as soon as the getter resolves, as a one-off message would.
++      const textWhenResolved = getPluginTranslation('superseded-plugin').then(t => t('Hello'));
++      await new Promise(resolve => setTimeout(resolve, 0));
++
++      // While 'de' is loading the user moves on to 'fr'. The 'de' load
++      // finishes first and is dropped as stale; the getter must wait for 'fr'.
++      setAppLanguage('fr');
++      const switchToFr = changePluginLanguage('fr');
++      release.de();
++      await new Promise(resolve => setTimeout(resolve, 0));
++      release.fr();
++      await switchToFr;
++
++      expect(await textWhenResolved).toBe('Bonjour');
++    });
++
++    it('lets concurrent getters share a held language switch', async () => {
++      let releaseDe: () => void = () => {};
++      const deHeld = new Promise<void>(resolve => (releaseDe = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/de/')) {
++          await deHeld;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hello' }) };
++      });
++
++      await initializePluginI18n(
++        'concurrent-switch-plugin',
++        { name: 'concurrent-switch-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/concurrent-switch-plugin'
++      );
++      setAppLanguage('de');
++
++      const translations = Promise.all([
++        getPluginTranslation('concurrent-switch-plugin'),
++        getPluginTranslation('concurrent-switch-plugin'),
++      ]);
++      setTimeout(releaseDe, 0);
++
++      const [first, second] = await translations;
++      expect(first('Hello')).toBe('Hallo');
++      expect(second('Hello')).toBe('Hallo');
++    });
++
++    it('lets a newer language finish while an obsolete fetch remains pending', async () => {
++      let releaseDe: () => void = () => {};
++      const deHeld = new Promise<void>(resolve => (releaseDe = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/de/')) {
++          await deHeld;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++        }
++        if (String(url).includes('/locales/fr/')) {
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Bonjour' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({}) };
++      });
++
++      await initializePluginI18n(
++        'obsolete-fetch-plugin',
++        { name: 'obsolete-fetch-plugin', headlamp: { i18n: ['en', 'de', 'fr'] } },
++        '/plugins/obsolete-fetch-plugin'
++      );
++
++      setAppLanguage('de');
++      const textWhenResolved = getPluginTranslation('obsolete-fetch-plugin').then(t => t('Hello'));
++      await new Promise(resolve => setTimeout(resolve, 0));
++
++      setAppLanguage('fr');
++      await changePluginLanguage('fr');
++
++      let result = 'still pending';
++      textWhenResolved.then(text => {
++        result = text;
++      });
++      await new Promise(resolve => setTimeout(resolve, 0));
++
++      try {
++        expect(result).toBe('Bonjour');
++      } finally {
++        releaseDe();
++      }
++    });
++
++    it('keeps late getters and hooks pending while the current bundle loads', async () => {
++      let releaseEn: () => void = () => {};
++      let markEnStarted: () => void = () => {};
++      const enHeld = new Promise<void>(resolve => (releaseEn = resolve));
++      const enStarted = new Promise<void>(resolve => (markEnStarted = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/en/')) {
++          markEnStarted();
++          await enHeld;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Hello!' }) };
++        }
++        return { ok: false, status: 404, json: async () => ({}) };
++      });
++
++      const startup = initializePluginI18n(
++        'cold-current-locale-plugin',
++        { name: 'cold-current-locale-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/cold-current-locale-plugin'
++      );
++      await enStarted;
++      const translation = getPluginTranslation('cold-current-locale-plugin').then(t => t('Hello'));
++      const { result } = renderHook(() => useTranslation('cold-current-locale-plugin'));
++      await new Promise(resolve => setTimeout(resolve, 0));
++
++      expect(result.current.ready).toBe(false);
++      expect(result.current.t('Hello')).toBe('');
++      let resolved = 'still pending';
++      translation.then(text => {
++        resolved = text;
++      });
++      await new Promise(resolve => setTimeout(resolve, 0));
++      expect(resolved).toBe('still pending');
++
++      releaseEn();
++      await startup;
++      await expect(translation).resolves.toBe('Hello!');
++      await waitFor(() => expect(result.current.ready).toBe(true));
++      expect(result.current.t('Hello')).toBe('Hello!');
++    });
++
++    it('does not wait on an obsolete first-load locale', async () => {
++      let releaseDe: () => void = () => {};
++      const deHeld = new Promise<void>(resolve => (releaseDe = resolve));
++      setAppLanguage('de');
++
++      let markDeStarted: () => void = () => {};
++      const deStarted = new Promise<void>(resolve => (markDeStarted = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/de/')) {
++          markDeStarted();
++          await deHeld;
++        }
++        if (String(url).includes('/locales/fr/')) {
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Bonjour' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++      });
++
++      const startup = initializePluginI18n(
++        'obsolete-first-load-plugin',
++        { name: 'obsolete-first-load-plugin', headlamp: { i18n: ['de', 'fr'] } },
++        '/plugins/obsolete-first-load-plugin'
++      );
++      const earlyTranslation = getPluginTranslation('obsolete-first-load-plugin');
++      await deStarted;
++      setAppLanguage('fr');
++      await changePluginLanguage('fr');
++      const textWhenResolved = earlyTranslation.then(t => t('Hello'));
++
++      const result = await Promise.race([
++        textWhenResolved,
++        new Promise<string>(resolve => setTimeout(() => resolve('still pending'), 25)),
++      ]);
++      releaseDe();
++      await startup;
++
++      expect(result).toBe('Bonjour');
++    });
++
++    it('keeps hooks waiting while a cached instance catches up', async () => {
++      let releaseEn: () => void = () => {};
++      let releaseDe: () => void = () => {};
++      let markDeStarted: () => void = () => {};
++      const enHeld = new Promise<void>(resolve => (releaseEn = resolve));
++      const deHeld = new Promise<void>(resolve => (releaseDe = resolve));
++      const deStarted = new Promise<void>(resolve => (markDeStarted = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/en/')) {
++          await enHeld;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Hello' }) };
++        }
++        if (String(url).includes('/locales/de/')) {
++          markDeStarted();
++          await deHeld;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++        }
++        return { ok: false, status: 404, json: async () => ({}) };
++      });
++
++      const startup = initializePluginI18n(
++        'hook-during-catch-up-plugin',
++        { name: 'hook-during-catch-up-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/hook-during-catch-up-plugin'
++      );
++      setAppLanguage('de');
++      releaseEn();
++      await deStarted;
++
++      const { result } = renderHook(() => useTranslation('hook-during-catch-up-plugin'));
++      await new Promise(resolve => setTimeout(resolve, 0));
++      expect(result.current.ready).toBe(false);
++
++      releaseDe();
++      await startup;
++      await waitFor(() => expect(result.current.ready).toBe(true));
++      expect(result.current.t('Hello')).toBe('Hallo');
++    });
++
++    it('reports a newly mounted cached hook as not ready during a switch', async () => {
++      let releaseDe: () => void = () => {};
++      let markDeStarted: () => void = () => {};
++      const deHeld = new Promise<void>(resolve => (releaseDe = resolve));
++      const deStarted = new Promise<void>(resolve => (markDeStarted = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/de/')) {
++          markDeStarted();
++          await deHeld;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hello' }) };
++      });
++
++      await initializePluginI18n(
++        'cached-hook-switch-plugin',
++        { name: 'cached-hook-switch-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/cached-hook-switch-plugin'
++      );
++      setAppLanguage('de');
++      const switchToDe = changePluginLanguage('de');
++      await deStarted;
++
++      const { result } = renderHook(() => useTranslation('cached-hook-switch-plugin'));
++      await new Promise(resolve => setTimeout(resolve, 0));
++      expect(result.current.ready).toBe(false);
++      expect(result.current.t('Hello')).toBe('');
++
++      releaseDe();
++      await switchToDe;
++      await waitFor(() => expect(result.current.ready).toBe(true));
++      expect(result.current.t('Hello')).toBe('Hallo');
++    });
++
++    it('does not let a hook restore a superseded language', async () => {
++      const release: Record<string, () => void> = {};
++      const held: Record<string, Promise<void>> = {};
++      for (const locale of ['de', 'fr']) {
++        held[locale] = new Promise<void>(resolve => (release[locale] = resolve));
++      }
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/de/')) {
++          await held.de;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++        }
++        if (String(url).includes('/locales/fr/')) {
++          await held.fr;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Bonjour' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hello' }) };
++      });
++
++      await initializePluginI18n(
++        'mounted-hook-supersession-plugin',
++        { name: 'mounted-hook-supersession-plugin', headlamp: { i18n: ['en', 'de', 'fr'] } },
++        '/plugins/mounted-hook-supersession-plugin'
++      );
++      const { result, rerender } = renderHook(() =>
++        useTranslation('mounted-hook-supersession-plugin')
++      );
++      await waitFor(() => expect(result.current.ready).toBe(true));
++
++      setAppLanguage('de');
++      rerender();
++      await new Promise(resolve => setTimeout(resolve, 0));
++      setAppLanguage('fr');
++      rerender();
++      release.de();
++      release.fr();
++
++      await waitFor(() => expect(result.current.t('Hello')).toBe('Bonjour'));
++      expect(result.current.i18n?.language).toBe('fr');
++    });
++
++    it('waits for the current declared fallback before returning a getter', async () => {
++      let releaseEn: () => void = () => {};
++      const enHeld = new Promise<void>(resolve => (releaseEn = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/en/')) {
++          await enHeld;
++          return { ok: true, status: 200, json: async () => ({ EnglishOnly: 'English' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++      });
++      setAppLanguage('de');
++
++      const startup = initializePluginI18n(
++        'getter-fallback-plugin',
++        { name: 'getter-fallback-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/getter-fallback-plugin'
++      );
++      const translation = getPluginTranslation('getter-fallback-plugin').then(t =>
++        t('EnglishOnly')
++      );
++      await new Promise(resolve => setTimeout(resolve, 0));
++      let settled = false;
++      translation.then(() => {
++        settled = true;
++      });
++      await new Promise(resolve => setTimeout(resolve, 0));
++      expect(settled).toBe(false);
++
++      releaseEn();
++      await startup;
++      await expect(translation).resolves.toBe('English');
++    });
++
++    it('does not wait on an obsolete fallback fetch', async () => {
++      let releaseZh: () => void = () => {};
++      const zhHeld = new Promise<void>(resolve => (releaseZh = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/zh/translation.json')) {
++          await zhHeld;
++          return { ok: true, status: 200, json: async () => ({ Region: '繁體中文' }) };
++        }
++        if (String(url).includes('/locales/zh-TW/')) {
++          return { ok: true, status: 200, json: async () => ({ Hello: '你好' }) };
++        }
++        if (String(url).includes('/locales/fr/')) {
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Bonjour' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({}) };
++      });
++
++      setAppLanguage('zh-TW');
++      i18next.languages = ['zh-TW', 'zh', 'en'];
++      const startup = initializePluginI18n(
++        'obsolete-fallback-plugin',
++        { name: 'obsolete-fallback-plugin', headlamp: { i18n: ['zh-TW', 'zh', 'fr', 'en'] } },
++        '/plugins/obsolete-fallback-plugin'
++      );
++      const earlyTranslation = getPluginTranslation('obsolete-fallback-plugin');
++      await new Promise(resolve => setTimeout(resolve, 0));
++
++      setAppLanguage('fr');
++      i18next.languages = ['fr', 'en'];
++      await changePluginLanguage('fr');
++      const freshTranslation = await getPluginTranslation('obsolete-fallback-plugin');
++      expect(freshTranslation('Hello')).toBe('Bonjour');
++
++      let settled = 'still pending';
++      Promise.all([startup, earlyTranslation]).then(() => {
++        settled = 'done';
++      });
++      await new Promise(resolve => setTimeout(resolve, 0));
++      try {
++        expect(settled).toBe('done');
++      } finally {
++        releaseZh();
++      }
++    });
++
++    it('waits for a declared English fallback', async () => {
++      let releaseEn: () => void = () => {};
++      const enHeld = new Promise<void>(resolve => (releaseEn = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/en/')) {
++          await enHeld;
++          return { ok: true, status: 200, json: async () => ({ EnglishOnly: 'English' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++      });
++
++      setAppLanguage('de');
++      const startup = initializePluginI18n(
++        'english-fallback-plugin',
++        { name: 'english-fallback-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/english-fallback-plugin'
++      );
++      const { result } = renderHook(() => useTranslation('english-fallback-plugin'));
++      await new Promise(resolve => setTimeout(resolve, 0));
++      expect(result.current.ready).toBe(false);
++
++      releaseEn();
++      await startup;
++      await waitFor(() => expect(result.current.ready).toBe(true));
++      expect(result.current.t('EnglishOnly')).toBe('English');
++    });
++
++    it('reports an existing hook as not ready after the app language changes', async () => {
++      let releaseDe: () => void = () => {};
++      let markDeStarted: () => void = () => {};
++      const deHeld = new Promise<void>(resolve => (releaseDe = resolve));
++      const deStarted = new Promise<void>(resolve => (markDeStarted = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/de/')) {
++          markDeStarted();
++          await deHeld;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Hallo' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hello' }) };
++      });
++
++      await initializePluginI18n(
++        'existing-hook-switch-plugin',
++        { name: 'existing-hook-switch-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/existing-hook-switch-plugin'
++      );
++      const { result, rerender } = renderHook(() => useTranslation('existing-hook-switch-plugin'));
++      await waitFor(() => expect(result.current.ready).toBe(true));
++
++      setAppLanguage('de');
++      rerender();
++      await deStarted;
++      expect(result.current.ready).toBe(false);
++      expect(result.current.t('Hello')).toBe('');
++
++      releaseDe();
++      await waitFor(() => expect(result.current.ready).toBe(true));
++      expect(result.current.t('Hello')).toBe('Hallo');
++    });
++
++    it("does not cancel another plugin's language change", async () => {
++      let releaseA: () => void = () => {};
++      const aHeld = new Promise<void>(resolve => (releaseA = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/plugins/plugin-a/locales/pt/')) {
++          await aHeld;
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Olá' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({}) };
++      });
++
++      for (const name of ['plugin-a', 'plugin-b']) {
++        await initializePluginI18n(
++          name,
++          { name, headlamp: { i18n: ['en', 'pt', 'pt-PT'] } },
++          `/plugins/${name}`
++        );
++      }
++      const tA = await getPluginTranslation('plugin-a');
++
++      // Headlamp's listener passes the raw language ('pt'), while catching a
++      // plugin up uses the resolved one ('pt-PT').
++      i18next.language = 'pt';
++      i18next.resolvedLanguage = 'pt-PT';
++      const switchAll = changePluginLanguage('pt');
++      await getPluginTranslation('plugin-b');
++
++      releaseA();
++      await switchAll;
++      expect(tA('Hello')).toBe('Olá');
++    });
++
++    it('supersedes the same resolved language when its fallback chain changes', async () => {
++      let releasePt: () => void = () => {};
++      const ptHeld = new Promise<void>(resolve => (releasePt = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/pt-PT/')) {
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Olá' }) };
++        }
++        if (String(url).includes('/locales/pt/')) {
++          await ptHeld;
++          return { ok: true, status: 200, json: async () => ({ Region: 'Portugal' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({}) };
++      });
++
++      await initializePluginI18n(
++        'resolved-chain-plugin',
++        { name: 'resolved-chain-plugin', headlamp: { i18n: ['en', 'pt', 'pt-PT'] } },
++        '/plugins/resolved-chain-plugin'
++      );
++      i18next.language = 'pt';
++      i18next.resolvedLanguage = 'pt-PT';
++      i18next.languages = ['pt-PT', 'pt', 'en'];
++      const pending = getPluginTranslation('resolved-chain-plugin').then(t => t('Hello'));
++      await new Promise(resolve => setTimeout(resolve, 0));
++
++      i18next.language = 'pt-PT';
++      i18next.resolvedLanguage = 'pt-PT';
++      i18next.languages = ['pt-PT', 'en'];
++      const switchToExplicit = changePluginLanguage('pt-PT');
++      const result = await Promise.race([
++        pending,
++        new Promise<string>(resolve => setTimeout(() => resolve('still pending'), 25)),
++      ]);
++
++      try {
++        expect(result).toBe('Olá');
++        await switchToExplicit;
++        releasePt();
++        await new Promise(resolve => setTimeout(resolve, 0));
++        const retained = await getPluginTranslation('resolved-chain-plugin');
++        expect(retained('Region', 'English region')).toBe('English region');
++      } finally {
++        releasePt();
++      }
++    });
++
++    it('uses the resolved legacy language and retains its declared fallback', async () => {
++      serveTranslations({
++        en: { Hello: 'Hello' },
++        pt: { Region: 'Portugal' },
++        'pt-PT': { Hello: 'Olá' },
++      });
++      await initializePluginI18n(
++        'legacy-portuguese-plugin',
++        {
++          name: 'legacy-portuguese-plugin',
++          headlamp: { i18n: ['en', 'pt', 'pt-PT'] },
++        },
++        '/plugins/legacy-portuguese-plugin'
++      );
++      const t = await getPluginTranslation('legacy-portuguese-plugin');
++
++      i18next.language = 'pt';
++      i18next.resolvedLanguage = 'pt-PT';
++      await changePluginLanguage('pt');
++
++      expect(t('Hello')).toBe('Olá');
++      expect(t('Region')).toBe('Portugal');
++      expect(localeUrls(fetchSpy)).toEqual(
++        expect.arrayContaining([
++          expect.stringContaining('/locales/pt-PT/translation.json'),
++          expect.stringContaining('/locales/pt/translation.json'),
++        ])
++      );
++    });
++
++    it('starts a translator kept from before startup in the current language', async () => {
++      // Asked for before the plugin's translations were set up, so it starts
++      // out returning keys and picks up the instance once it exists.
++      const early = await getPluginTranslation('early-plugin');
++      expect(early('Hello')).toBe('Hello');
++
++      let releaseDe: () => void = () => {};
++      const deHeld = new Promise<void>(resolve => (releaseDe = resolve));
++      const texts: Record<string, Record<string, string>> = {
++        en: { Hello: 'Hello!' },
++        de: { Hello: 'Hallo' },
++        fr: { Hello: 'Bonjour' },
++      };
++      fetchSpy.mockImplementation(async (url: string) => {
++        const locale = Object.keys(texts).find(l => String(url).includes(`/locales/${l}/`))!;
++        if (locale === 'de') {
++          await deHeld;
++        }
++        return { ok: true, status: 200, json: async () => texts[locale] };
++      });
++
++      setAppLanguage('de');
++      const startup = initializePluginI18n(
++        'early-plugin',
++        { name: 'early-plugin', headlamp: { i18n: ['en', 'de', 'fr'] } },
++        '/plugins/early-plugin'
++      );
++      // Switched during startup to a locale that has not been fetched, with
++      // no changePluginLanguage call reaching this plugin.
++      setAppLanguage('fr');
++      releaseDe();
++      await startup;
++
++      expect(early('Hello')).toBe('Bonjour');
++    });
++
++    it('catches up with a switch made while its own load was running', async () => {
++      let releaseDe: () => void = () => {};
++      const deHeld = new Promise<void>(resolve => (releaseDe = resolve));
++      const texts: Record<string, Record<string, string>> = {
++        en: {},
++        de: { Hello: 'Hallo' },
++        fr: { Hello: 'Bonjour' },
++      };
++      fetchSpy.mockImplementation(async (url: string) => {
++        const locale = Object.keys(texts).find(l => String(url).includes(`/locales/${l}/`))!;
++        if (locale === 'de') {
++          await deHeld;
++        }
++        return { ok: true, status: 200, json: async () => texts[locale] };
++      });
++
++      await initializePluginI18n(
++        'catch-up-plugin',
++        { name: 'catch-up-plugin', headlamp: { i18n: ['en', 'de', 'fr'] } },
++        '/plugins/catch-up-plugin'
++      );
++
++      setAppLanguage('de');
++      const textWhenResolved = getPluginTranslation('catch-up-plugin').then(t => t('Hello'));
++      await new Promise(resolve => setTimeout(resolve, 0));
++
++      // No changePluginLanguage call: the getter's own 'de' load completes,
++      // but Headlamp is on 'fr' by then.
++      setAppLanguage('fr');
++      releaseDe();
++
++      expect(await textWhenResolved).toBe('Bonjour');
++    });
++
++    it('supports the default-value form of t', async () => {
++      const t = await getPluginTranslation('default-value-plugin');
++
++      expect(t('missing.key', 'Hello {{name}}', { name: 'prod' })).toBe('Hello prod');
++    });
++
++    it('returns an interpolated key for the package name constructor', async () => {
++      await initializePluginI18n('constructor', { name: 'constructor' }, '/plugins/constructor');
++
++      const t = await getPluginTranslation('constructor');
++
++      expect(t('Cannot reach {{name}}', { name: 'prod' })).toBe('Cannot reach prod');
++    });
++
++    it('returns the key, interpolated, for a plugin without declared locales', async () => {
++      await initializePluginI18n(
++        'nonhook-no-i18n-plugin',
++        { name: 'nonhook-no-i18n-plugin' },
++        '/plugins/nonhook-no-i18n-plugin'
++      );
++
++      const t = await getPluginTranslation('nonhook-no-i18n-plugin');
++
++      expect(localeUrls(fetchSpy)).toHaveLength(0);
++      expect(t('Hello')).toBe('Hello');
++      expect(t('Cannot reach {{name}}: check your VPN.', { name: 'prod' })).toBe(
++        'Cannot reach prod: check your VPN.'
++      );
++    });
++
++    it('falls back to the interpolated key when a translation is missing', async () => {
++      // Every locale file 404s (the default fetch mock).
++      await initializePluginI18n(
++        'nonhook-missing-plugin',
++        { name: 'nonhook-missing-plugin', headlamp: { i18n: ['en', 'de'] } },
++        '/plugins/nonhook-missing-plugin'
++      );
++      setAppLanguage('de');
++
++      const t = await getPluginTranslation('nonhook-missing-plugin');
++
++      expect(t('Cannot reach {{name}}: check your VPN.', { name: 'prod' })).toBe(
++        'Cannot reach prod: check your VPN.'
++      );
++    });
++
++    it('completes a language switch when locale JSON is malformed', async () => {
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/fr/')) {
++          return { ok: true, status: 200, json: async () => ({ Hello: 'Bonjour' }) };
++        }
++        if (String(url).includes('/locales/de/')) {
++          return {
++            ok: true,
++            status: 200,
++            json: async () => {
++              throw new SyntaxError('malformed locale JSON');
++            },
++          };
++        }
++        return { ok: true, status: 200, json: async () => ({}) };
++      });
++      await initializePluginI18n(
++        'malformed-locale-plugin',
++        { name: 'malformed-locale-plugin', headlamp: { i18n: ['en', 'fr', 'de'] } },
++        '/plugins/malformed-locale-plugin'
++      );
++      setAppLanguage('fr');
++      await changePluginLanguage('fr');
++
++      setAppLanguage('de');
++      const t = await getPluginTranslation('malformed-locale-plugin');
++
++      expect(t('Hello')).toBe('Hello');
++    });
++  });
+ });
+diff --git a/source/frontend/src/plugin/pluginI18n.ts b/source/frontend/src/plugin/pluginI18n.ts
+index 2d950fe5a66f7135e93b2d8e40ef5495d4f818de..073defb5a867761f6676343c48c836104a3108af 100644
+--- a/source/frontend/src/plugin/pluginI18n.ts
++++ b/source/frontend/src/plugin/pluginI18n.ts
+@@ -15,7 +15,7 @@
+  */
+ 
+ import i18next, { createInstance, i18n, TFunction, TOptions } from 'i18next';
+-import { useEffect, useState } from 'react';
++import { useEffect, useRef, useState } from 'react';
+ import { useTranslation as useReactI18nTranslation } from 'react-i18next';
+ import { getAppUrl } from '../helpers/getAppUrl';
+ import type { PluginPackageHeadlampConfig } from './pluginsSlice';
+@@ -46,25 +46,46 @@ export interface PluginPackageInfo {
+   [key: string]: unknown;
+ }
+ 
+-// Store for plugin i18n instances and their paths
+-const pluginI18nInstances: { [pluginName: string]: i18n } = {};
+-const pluginPaths: { [pluginName: string]: string } = {};
+-const pluginSupportedLocales: { [pluginName: string]: string[] } = {};
++/** Plugin-specific i18next instances, keyed by package name. */
++const pluginI18nInstances: { [pluginName: string]: i18n } = Object.create(null);
++/** Plugin resource directories, keyed by package name. */
++const pluginPaths: { [pluginName: string]: string } = Object.create(null);
++/** Locales each plugin declares, keyed by package name. */
++const pluginSupportedLocales: { [pluginName: string]: string[] } = Object.create(null);
+ 
+-// In-flight locale loads, keyed by `${pluginName}:${locale}`. A resource bundle
+-// only exists once its fetch has finished, so without this every caller that
+-// reacts to the same language change starts its own duplicate request.
+-const pendingLocaleLoads: { [key: string]: Promise<void> } = {};
++/**
++ * In-flight locale loads, keyed by `${pluginName}:${locale}`. Sharing these
++ * promises avoids duplicate requests from callers reacting to one switch.
++ */
++const pendingLocaleLoads: { [key: string]: Promise<void> } = Object.create(null);
+ 
+-// The language most recently asked for. Concurrent switches can finish out of
+-// order - a slow fetch for one locale landing after a later, faster one - so
+-// completions that are no longer the active request are dropped instead of
+-// being applied on top of it.
+-let latestRequestedLanguage: string | null = null;
++/**
++ * In-flight instance creation, keyed by package name. Sharing initialization
++ * prevents hooks and non-hook callers from creating duplicate instances.
++ */
++const pendingInstanceInits: { [pluginName: string]: Promise<i18n> } = Object.create(null);
+ 
+ /**
+- * Load translations for a plugin from its directory
+- * Always looks in the same directory as package.json: {pluginPath}/locales/{locale}/translation.json
++ * Shared instance that interpolates placeholders when a plugin has no
++ * translation resources.
++ */
++let keyFallbackInstance: i18n | null = null;
++
++/** Most recently requested resolved language, keyed by package name. */
++const latestRequestedLanguage: { [pluginName: string]: string } = Object.create(null);
++/** Serialized locale lookup chain for the latest request, keyed by package name. */
++const latestRequestedLanguageChain: { [pluginName: string]: string } = Object.create(null);
++/** Monotonic request version for each plugin, keyed by package name. */
++const languageRequestVersions: { [pluginName: string]: number } = Object.create(null);
++/** Callbacks waiting for a newer request for each plugin. */
++const languageRequestWaiters: { [pluginName: string]: Set<() => void> } = Object.create(null);
++
++/**
++ * Load a plugin's translations from beside its package.json.
++ *
++ * @param pluginPath The plugin's resource directory.
++ * @param locale The locale whose `translation.json` should be loaded.
++ * @returns The translation map, or an empty map when the file is unavailable.
+  */
+ async function loadPluginTranslations(
+   pluginPath: string,
+@@ -73,7 +94,7 @@ async function loadPluginTranslations(
+   try {
+     const response = await fetch(`${getAppUrl()}${pluginPath}/locales/${locale}/translation.json`);
+     if (response.ok) {
+-      return response.json();
++      return await response.json();
+     }
+   } catch (error) {
+     // Translation file doesn't exist for this locale
+@@ -87,6 +108,12 @@ async function loadPluginTranslations(
+  * Used when the active language changes, so a locale is only fetched the first
+  * time it is actually needed instead of all locales being fetched up front
+  * (see #4854).
++ *
++ * @param instance The plugin's i18next instance.
++ * @param pluginName The plugin package name and translation namespace.
++ * @param pluginPath The plugin's resource directory.
++ * @param locale The locale to load.
++ * @returns A promise that resolves after the resource bundle is available.
+  */
+ async function ensurePluginLocaleLoaded(
+   instance: i18n,
+@@ -123,89 +150,234 @@ async function ensurePluginLocaleLoaded(
+ /**
+  * Load the target locale if needed and switch a plugin instance to it, ignoring
+  * the result if a newer language change has been requested in the meantime.
++ *
++ * @param instance The plugin's i18next instance.
++ * @param pluginName The plugin package name and translation namespace.
++ * @param language The requested language.
++ * @param loadFallbacks Whether to wait for all fallback locale bundles.
++ * @returns Whether this request was applied before a newer request superseded it.
+  */
+ async function applyPluginLanguage(
+   instance: i18n,
+   pluginName: string,
+-  language: string
+-): Promise<void> {
+-  latestRequestedLanguage = language;
++  language: string,
++  loadFallbacks = false
++): Promise<boolean> {
++  const resolvedLanguage = resolvePluginLanguage(language);
++  const languageChain = getAppLanguageChain(resolvedLanguage);
++  const requestIdentity = languageChain.join('|');
++  if (
++    latestRequestedLanguage[pluginName] !== resolvedLanguage ||
++    latestRequestedLanguageChain[pluginName] !== requestIdentity
++  ) {
++    latestRequestedLanguage[pluginName] = resolvedLanguage;
++    latestRequestedLanguageChain[pluginName] = requestIdentity;
++    languageRequestVersions[pluginName] = (languageRequestVersions[pluginName] ?? 0) + 1;
++    for (const resolve of languageRequestWaiters[pluginName] ?? []) {
++      resolve();
++    }
++  }
+ 
+   const pluginPath = pluginPaths[pluginName];
+   const supportedLocales = pluginSupportedLocales[pluginName];
+-  if (pluginPath && supportedLocales?.includes(language)) {
+-    await ensurePluginLocaleLoaded(instance, pluginName, pluginPath, language);
++  if (pluginPath) {
++    const localesToLoad = languageChain.filter(locale => supportedLocales?.includes(locale));
++    const [targetLocale, ...fallbackLocales] = localesToLoad;
++    if (targetLocale) {
++      await ensurePluginLocaleLoaded(instance, pluginName, pluginPath, targetLocale);
++    }
++    for (const locale of fallbackLocales) {
++      const load = ensurePluginLocaleLoaded(instance, pluginName, pluginPath, locale);
++      if (loadFallbacks || (locale === i18next.language && locale !== resolvedLanguage)) {
++        await load;
++      }
++    }
+   }
+ 
+-  if (latestRequestedLanguage !== language) {
+-    return;
++  if (
++    latestRequestedLanguage[pluginName] !== resolvedLanguage ||
++    latestRequestedLanguageChain[pluginName] !== requestIdentity
++  ) {
++    return false;
+   }
+ 
+-  await instance.changeLanguage(language);
++  instance.options.fallbackLng = languageChain.slice(1);
++  await instance.changeLanguage(resolvedLanguage);
++  return true;
+ }
+ 
+ /**
+- * Create or get an i18next instance for a plugin
+- * Uses hard defaults: namespace = plugin name, loads from plugin path
++ * Resolve an app language event to the language i18next actually selected.
++ *
++ * @param language The language reported by the app's `languageChanged` event.
++ * @returns The resolved app language, retaining non-app callers' input unchanged.
+  */
+-async function getPluginI18nInstance(
+-  pluginName: string,
+-  pluginPath: string,
+-  supportedLocales?: string[]
+-): Promise<i18n> {
+-  if (pluginI18nInstances[pluginName]) {
+-    return pluginI18nInstances[pluginName];
++function resolvePluginLanguage(language: string): string {
++  if (language === i18next.language && i18next.resolvedLanguage) {
++    return i18next.resolvedLanguage;
+   }
+ 
+-  const instance = createInstance();
++  return language;
++}
+ 
+-  // Only consider the locales a plugin explicitly declares via `headlamp.i18n`
+-  // in package.json. Without a declaration there are no translation files to
+-  // load, so probing for them would only generate 404s (see #4854).
+-  const locales = supportedLocales ?? [];
+-
+-  // Eagerly load only the locale the user is actually viewing (plus the English
+-  // fallback). Previously every declared locale was fetched up front, so a plugin
+-  // declaring many locales whose files are missing from the image produced a 404
+-  // per locale on every load - enough to trip rate limiters like CrowdSec (#4854).
+-  // Other locales are loaded lazily when the language changes.
+-  const currentLanguage = i18next.resolvedLanguage || i18next.language || 'en';
+-  const initialLocales = [...new Set([currentLanguage, 'en'])].filter(locale =>
+-    locales.includes(locale)
++/**
++ * Read Headlamp's current resolved language.
++ *
++ * @returns The resolved app language, or English when none is configured.
++ */
++function getAppLanguage(): string {
++  return i18next.resolvedLanguage || i18next.language || 'en';
++}
++
++/**
++ * Build the app's locale lookup order for plugin resources and fallbacks.
++ *
++ * @param language The resolved language to place first.
++ * @returns Unique target, fallback and English locales in lookup order.
++ */
++function getAppLanguageChain(language: string): string[] {
++  return [
++    language,
++    ...(i18next.resolvedLanguage === language && i18next.language ? [i18next.language] : []),
++    ...(i18next.languages?.[0] === language ? i18next.languages : []),
++    'en',
++  ].filter((locale, index, locales) => locale && locales.indexOf(locale) === index);
++}
++
++/**
++ * Check whether a plugin instance has the current language and required fallbacks.
++ *
++ * @param instance The plugin's i18next instance.
++ * @param pluginName The plugin package name used to scope state.
++ * @param language The resolved app language being checked.
++ * @param requireFallbacks Whether every declared fallback bundle is required.
++ * @returns Whether the instance is ready to translate in the requested chain.
++ */
++function hasCurrentPluginLanguage(
++  instance: i18n,
++  pluginName: string,
++  language: string,
++  requireFallbacks = true
++): boolean {
++  const supportedLocales = pluginSupportedLocales[pluginName] ?? [];
++  return (
++    instance.language === language &&
++    (requireFallbacks ? getAppLanguageChain(language) : [language])
++      .filter(locale => supportedLocales.includes(locale))
++      .every(locale => instance.hasResourceBundle(locale, pluginName))
+   );
+-  const resources: Record<string, Record<string, Record<string, string>>> = {};
+-
+-  for (const locale of initialLocales) {
+-    const translations = await loadPluginTranslations(pluginPath, locale);
+-    // Registered even when empty, for the same reason as in
+-    // `ensurePluginLocaleLoaded`: it marks the locale as already attempted so
+-    // switching away and back does not re-probe a file that is not there.
+-    resources[locale] = {
+-      [pluginName]: translations,
+-    };
++}
++
++/**
++ * Synchronize a plugin instance to the latest target language.
++ *
++ * Retries when a concurrent request supersedes the language being applied.
++ *
++ * @param instance The plugin's i18next instance.
++ * @param pluginName The plugin package name and translation namespace.
++ * @param getTargetLanguage Reads the currently desired language.
++ * @param requireFallbacks Whether synchronization must load every fallback bundle.
++ * @returns A promise that resolves once the latest target language is applied.
++ */
++async function syncPluginLanguage(
++  instance: i18n,
++  pluginName: string,
++  getTargetLanguage: () => string = getAppLanguage,
++  requireFallbacks = false
++): Promise<void> {
++  for (;;) {
++    const language = getTargetLanguage();
++    if (hasCurrentPluginLanguage(instance, pluginName, language, requireFallbacks)) {
++      return;
++    }
++
++    const apply = applyPluginLanguage(instance, pluginName, language, requireFallbacks);
++    const requestVersion = languageRequestVersions[pluginName];
++    const nextRequest = waitForLanguageRequest(pluginName, requestVersion);
++    let outcome: 'applied' | 'superseded' | 'stale';
++    try {
++      outcome = await Promise.race([
++        apply.then<'applied' | 'stale'>(result => (result ? 'applied' : 'stale')),
++        nextRequest.promise.then<'superseded'>(() => 'superseded'),
++      ]);
++    } finally {
++      nextRequest.cancel();
++    }
++
++    if (outcome === 'applied' && getTargetLanguage() === language) {
++      return;
++    }
+   }
++}
+ 
+-  // If English is not in the supported locales but is the fallback language,
+-  // provide an empty English resource to prevent warnings when no English
+-  // translation file exists. This allows plugins to use their default strings
+-  // (which may already be in English) without requiring explicit English translations.
+-  const hasEnglishTranslations = resources['en'] !== undefined;
+-  const supportsEnglish = supportedLocales?.includes('en') ?? true;
+-
+-  if (!hasEnglishTranslations && !supportsEnglish) {
+-    // Provide empty English translations to prevent i18next warnings
+-    // This allows the plugin to fall back to its original string keys
+-    resources['en'] = {
+-      [pluginName]: {},
+-    };
++/**
++ * Wait for a plugin language request newer than the given version.
++ *
++ * @param pluginName The plugin package name whose requests should be observed.
++ * @param version The request version after which the waiter should resolve.
++ * @returns An object whose `promise` resolves on a newer request and whose
++ * `cancel` callback removes the waiter when it is no longer needed.
++ */
++function waitForLanguageRequest(pluginName: string, version: number) {
++  let resolveRequest: () => void = () => {};
++  const promise = new Promise<void>(resolve => {
++    resolveRequest = resolve;
++  });
++  const waiters = (languageRequestWaiters[pluginName] ??= new Set());
++
++  if ((languageRequestVersions[pluginName] ?? 0) === version) {
++    waiters.add(resolveRequest);
++  } else {
++    resolveRequest();
+   }
+ 
+-  await instance.init({
+-    lng: i18next.resolvedLanguage || i18next.language || 'en',
+-    fallbackLng: 'en',
++  return {
++    promise,
++    cancel: () => waiters.delete(resolveRequest),
++  };
++}
++
++/**
++ * Create or return a plugin's shared i18next instance.
++ *
++ * @param pluginName The plugin package name and translation namespace.
++ * @returns The shared instance, which may still be initializing.
++ */
++async function getPluginI18nInstance(pluginName: string): Promise<i18n> {
++  if (pluginI18nInstances[pluginName]) {
++    return pluginI18nInstances[pluginName];
++  }
++
++  if (Object.hasOwn(pendingInstanceInits, pluginName)) {
++    return pendingInstanceInits[pluginName];
++  }
++
++  pendingInstanceInits[pluginName] = createPluginI18nInstance(pluginName).finally(() => {
++    delete pendingInstanceInits[pluginName];
++  });
++
++  return pendingInstanceInits[pluginName];
++}
++
++/**
++ * Create and initialize a plugin-specific i18next instance.
++ *
++ * @param pluginName The plugin package name and translation namespace.
++ * @returns The initialized instance, synchronized to Headlamp's language.
++ */
++async function createPluginI18nInstance(pluginName: string): Promise<i18n> {
++  const instance = createInstance();
++
++  const initialization = instance.init({
++    lng: 'en',
++    initImmediate: false,
++    // Only use the explicit chain Headlamp supplies. i18next otherwise expands
++    // `pt-PT` to `pt`, which can resurrect a legacy bundle after the app removes it.
++    load: 'currentOnly',
++    fallbackLng: getAppLanguageChain(getAppLanguage()).slice(1),
+     defaultNS: pluginName,
+     ns: [pluginName],
+-    resources,
++    resources: {},
+     interpolation: {
+       escapeValue: false,
+     },
+@@ -220,7 +392,14 @@ async function getPluginI18nInstance(
+     saveMissing: false,
+   });
+ 
++  // Publish before locale I/O so later callers can join/supersede the current
++  // request instead of waiting for stale initialization to finish.
+   pluginI18nInstances[pluginName] = instance;
++  await initialization;
++  await syncPluginLanguage(instance, pluginName).catch(error => {
++    console.error(`Failed to change language for plugin ${pluginName}:`, error);
++  });
++
+   return instance;
+ }
+ 
+@@ -260,12 +439,13 @@ export function registerPluginTranslations(pluginName: string, translations: Plu
+ }
+ 
+ /**
+- * Hook to use translations in a plugin
+- * Automatically detects the plugin name from the build-time injected constants
+- * @param pluginNameParam Plugin name (automatically injected by build system)
++ * Hook to use translations in a plugin.
++ *
++ * @param pluginNameParam Plugin name, normally injected by the build system.
++ * @returns The translation function, plugin i18next instance and readiness state.
+  */
+ export function useTranslation(pluginNameParam?: string): UseTranslationResult {
+-  const [ready, setReady] = useState(false);
++  const [initialized, setInitialized] = useState(false);
+   const [instance, setInstance] = useState<i18n | null>(null);
+   // Bumped whenever the plugin instance finishes changing language, to re-render
+   // consumers with the newly loaded translations.
+@@ -282,13 +462,18 @@ export function useTranslation(pluginNameParam?: string): UseTranslationResult {
+     return null;
+   });
+   const { i18n: mainI18n } = useReactI18nTranslation();
++  const mainLanguageRef = useRef<string>('en');
++
++  useEffect(() => {
++    mainLanguageRef.current = mainI18n?.resolvedLanguage || mainI18n?.language || 'en';
++  }, [mainI18n?.language, mainI18n?.resolvedLanguage]);
+ 
+   // Initialize plugin translations when plugin name is available
+   useEffect(() => {
+     async function initializeTranslations() {
+       if (!pluginName) {
+         console.error('useTranslation: No plugin name available. Plugin i18n will not work.');
+-        setReady(true);
++        setInitialized(true);
+         return;
+       }
+ 
+@@ -316,7 +501,7 @@ export function useTranslation(pluginNameParam?: string): UseTranslationResult {
+           console.warn(
+             `No plugin path found for ${currentPluginName}. i18n initialization skipped.`
+           );
+-          setReady(true);
++          setInitialized(true);
+           return;
+         }
+ 
+@@ -327,20 +512,22 @@ export function useTranslation(pluginNameParam?: string): UseTranslationResult {
+         // so `t()` falls back to returning the original string keys.
+         const supportedLocales = pluginSupportedLocales[currentPluginName];
+         if (!supportedLocales?.length) {
+-          setReady(true);
++          setInitialized(true);
+           return;
+         }
+ 
+-        const pluginInstance = await getPluginI18nInstance(
++        const pluginInstance = await getPluginI18nInstance(currentPluginName);
++        await syncPluginLanguage(
++          pluginInstance,
+           currentPluginName,
+-          pluginPath,
+-          supportedLocales
++          () => mainLanguageRef.current,
++          true
+         );
+         setInstance(pluginInstance);
+-        setReady(true);
++        setInitialized(true);
+       } catch (error) {
+         console.error(`Failed to initialize translations for plugin ${pluginName}:`, error);
+-        setReady(true); // Set ready to true even on error to prevent hanging
++        setInitialized(true); // Complete initialization even on error to prevent hanging
+       }
+     }
+ 
+@@ -367,15 +554,29 @@ export function useTranslation(pluginNameParam?: string): UseTranslationResult {
+   // Sync language changes from main i18n, loading the target locale on demand.
+   useEffect(() => {
+     const targetLanguage = mainI18n?.resolvedLanguage || mainI18n?.language;
+-    if (!instance || !pluginName || !targetLanguage || targetLanguage === instance.language) {
++    if (!instance || !pluginName || !targetLanguage) {
+       return;
+     }
+ 
+-    applyPluginLanguage(instance, pluginName, targetLanguage).catch(error => {
+-      console.error(`Failed to change language for plugin ${pluginName}:`, error);
+-    });
++    syncPluginLanguage(
++      instance,
++      pluginName,
++      () => mainI18n?.resolvedLanguage || mainI18n?.language || 'en',
++      true
++    )
++      .catch(error => {
++        console.error(`Failed to change language for plugin ${pluginName}:`, error);
++      })
++      .finally(() => setLanguageVersion(version => version + 1));
+   }, [mainI18n?.resolvedLanguage, mainI18n?.language, instance, pluginName]);
+ 
++  const targetLanguage = mainI18n?.resolvedLanguage || mainI18n?.language;
++  const ready =
++    initialized &&
++    (!instance ||
++      !targetLanguage ||
++      hasCurrentPluginLanguage(instance, pluginName ?? '', targetLanguage, true));
++
+   // Translation function
+   const t = (key: string, options?: TOptions) => {
+     // Avoid flashing the raw key in the UI before plugin translations are ready.
+@@ -402,6 +603,80 @@ export function useTranslation(pluginNameParam?: string): UseTranslationResult {
+   };
+ }
+ 
++/**
++ * Get the shared i18next instance used for key/interpolation fallbacks.
++ *
++ * @returns A synchronous i18next instance with no translation resources.
++ */
++function getKeyFallbackInstance(): i18n {
++  if (!keyFallbackInstance) {
++    keyFallbackInstance = createInstance();
++    keyFallbackInstance.init({
++      lng: 'en',
++      resources: {},
++      // No resources to load, so initialize synchronously.
++      initImmediate: false,
++      interpolation: {
++        escapeValue: false,
++      },
++      // Treat the whole key as text, so ':' and '.' in a sentence are kept.
++      nsSeparator: false,
++      keySeparator: false,
++      returnEmptyString: false,
++      saveMissing: false,
++    });
++  }
++
++  return keyFallbackInstance;
++}
++
++/**
++ * Get a plugin's translation function outside React, for code such as
++ * commands, notifications and callbacks that can't call `useTranslation`.
++ *
++ * Resolves once the plugin's translations for Headlamp's current language
++ * have loaded. The returned function follows later language changes, so it can
++ * be kept and reused. When the plugin declares no locales, or its translations
++ * failed to load, it returns the key with `{{placeholders}}` filled in.
++ *
++ * Call it when the text is needed rather than while the plugin is loading:
++ * plugin translations are set up after the plugins have run.
++ *
++ * @param pluginName The plugin's package name, as in its package.json.
++ * @returns A translation function that follows the plugin instance's language.
++ *
++ * @example
++ * ```ts
++ * import { getPluginTranslation } from '@kinvolk/headlamp-plugin/lib';
++ *
++ * async function notifyDone(name: string) {
++ *   const t = await getPluginTranslation('my-plugin');
++ *   console.log(t('Finished {{name}}', { name }));
++ * }
++ * ```
++ */
++export async function getPluginTranslation(pluginName: string): Promise<TFunction> {
++  const pluginPath = pluginPaths[pluginName];
++  const supportedLocales = pluginSupportedLocales[pluginName];
++
++  if (pluginPath && supportedLocales?.length) {
++    try {
++      const instance = await getPluginI18nInstance(pluginName);
++      await syncPluginLanguage(instance, pluginName, getAppLanguage, true);
++    } catch (error) {
++      console.error(`Failed to initialize translations for plugin ${pluginName}:`, error);
++    }
++  }
++
++  // Forward every argument, so all of i18next's `t` overloads keep working.
++  const t = (...args: unknown[]) => {
++    const instance = pluginI18nInstances[pluginName] ?? getKeyFallbackInstance();
++    return (instance.t as unknown as (...tArgs: unknown[]) => string)(...args);
++  };
++
++  return t as unknown as TFunction;
++}
++
+ /**
+  * Get all registered plugin translations info
+  */
+@@ -410,8 +685,10 @@ export function getPluginTranslationsInfo(): PluginI18nInfo[] {
+ }
+ 
+ /**
+- * Change language for all plugin instances, loading the target locale on demand
+- * so locales are only fetched when actually used rather than all up front (#4854).
++ * Change language for all plugin instances, loading locales on demand (#4854).
++ *
++ * @param language The newly requested language.
++ * @returns A promise that resolves after every plugin switch has settled.
+  */
+ export async function changePluginLanguage(language: string): Promise<void> {
+   await Promise.all(
+@@ -442,8 +719,12 @@ export function getSupportedLocales(pluginName: string): string[] {
+ }
+ 
+ /**
+- * Initialize plugin i18n - simplified approach using package.json configuration
+- * This is called automatically during plugin loading
++ * Initialize a plugin's i18n state from its package.json configuration.
++ *
++ * @param pluginName The plugin package name.
++ * @param packageInfo The plugin's package metadata.
++ * @param pluginPath The plugin's resource directory.
++ * @returns A promise that resolves after enabled translations are initialized.
+  */
+ export async function initializePluginI18n(
+   pluginName: string,
+@@ -487,7 +768,7 @@ export async function initializePluginI18n(
+       )})`
+     );
+     try {
+-      await getPluginI18nInstance(pluginName, pluginPath, supportedLocales);
++      await getPluginI18nInstance(pluginName);
+     } catch (error) {
+       console.error(`Failed to initialize i18n for plugin ${pluginName}:`, error);
+     }
 diff --git a/source/frontend/src/plugin/pluginLib.test.ts b/source/frontend/src/plugin/pluginLib.test.ts
 index c6d4ab70ec0675d754c78aa4a5c8a5e0ef6a3051..0f9f15d9e19b6c500dda15872f3d8c26da8e64b9 100644
 --- a/source/frontend/src/plugin/pluginLib.test.ts
@@ -12143,10 +13769,24 @@ index 8bb22bb81bf38426909c01d3b2d51da9473f39ce..2ae1a7d5d895be6333540f6f58014f2f
    const isPackage: Record<string, boolean> = {};
    for (const key in pluginPaths) {
 diff --git a/source/frontend/src/redux/clusterProviderSlice.ts b/source/frontend/src/redux/clusterProviderSlice.ts
-index 19dd642fcd7884403342f7f311e6e9bf796735d9..c407bc894e15accb3d04befa6de035365a957030 100644
+index 19dd642fcd7884403342f7f311e6e9bf796735d9..a9789fd50cebd6641ab290ca17c0bbfdaa4a542f 100644
 --- a/source/frontend/src/redux/clusterProviderSlice.ts
 +++ b/source/frontend/src/redux/clusterProviderSlice.ts
-@@ -49,6 +49,58 @@ export type ClusterEmptyStateComponent = (
+@@ -33,6 +33,13 @@ export interface MenuItemProps {
+ export interface ClusterStatusProps {
+   cluster: any;
+   error: ApiError | null | undefined;
++  /**
++   * The status shown if this callback returns null: the next registered
++   * callback's status, or Headlamp's own (with its Connect action). Render it
++   * to wrap the status rather than replace it. Headlamp always passes it;
++   * it is optional so code that calls a status callback directly still works.
++   */
++  defaultStatus?: ReactNode;
+ }
+ 
+ /** Props passed to a custom Home page cluster empty-state component. */
+@@ -49,6 +56,58 @@ export type ClusterEmptyStateComponent = (
    props: ClusterEmptyStateProps
  ) => React.ReactElement | null;
  
@@ -12205,7 +13845,7 @@ index 19dd642fcd7884403342f7f311e6e9bf796735d9..c407bc894e15accb3d04befa6de03536
  /**
   * Information about a cluster provider, that is shown on the add cluster page.
   */
-@@ -63,25 +115,69 @@ export interface ClusterProviderInfo {
+@@ -63,25 +122,69 @@ export interface ClusterProviderInfo {
    url: string;
  }
  
@@ -12275,7 +13915,7 @@ index 19dd642fcd7884403342f7f311e6e9bf796735d9..c407bc894e15accb3d04befa6de03536
  };
  
  const clusterProviderSlice = createSlice({
-@@ -94,6 +190,9 @@ const clusterProviderSlice = createSlice({
+@@ -94,6 +197,9 @@ const clusterProviderSlice = createSlice({
      addMenuItem(state, action: PayloadAction<MenuItemComponent>) {
        state.menuItems.push(action.payload);
      },
@@ -12285,7 +13925,7 @@ index 19dd642fcd7884403342f7f311e6e9bf796735d9..c407bc894e15accb3d04befa6de03536
      addAddClusterProvider(state, action: PayloadAction<ClusterProviderInfo>) {
        state.clusterProviders.push(action.payload);
      },
-@@ -103,15 +202,48 @@ const clusterProviderSlice = createSlice({
+@@ -103,15 +209,48 @@ const clusterProviderSlice = createSlice({
      setClusterEmptyState(state, action: PayloadAction<ClusterEmptyStateComponent>) {
        state.clusterEmptyState = action.payload;
      },
