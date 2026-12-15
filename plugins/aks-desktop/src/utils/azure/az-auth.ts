@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 import { LOGIN_POLL_INTERVAL_MS, LOGIN_TIMEOUT_MS } from '../constants/timing';
+import { observeLoginStatus } from './az-auth-observation';
 import {
   debugLog,
   getErrorMessage,
@@ -14,15 +15,15 @@ import { getAzCommand, getInstallationInstructions } from './az-cli-path';
 
 /** Azure CLI account state used by authentication flows. */
 export interface AzureLoginStatus {
-  /** Whether Azure CLI has a usable current account. */
+  /** Whether Azure CLI has a usable selected account. */
   isLoggedIn: boolean;
   /** Signed-in account name when available. */
   username?: string;
-  /** Current Azure tenant identifier when available. */
+  /** Selected Azure tenant identifier when available. */
   tenantId?: string;
-  /** Current Azure subscription identifier when available. */
+  /** Selected Azure subscription identifier when available. */
   subscriptionId?: string;
-  /** Named CLI cloud containing this account. */
+  /** Named CLI cloud containing the selected account. */
   environmentName?: string;
   /** Whether Azure CLI explicitly requires another login. */
   needsRelogin?: boolean;
@@ -89,13 +90,16 @@ function isCommandFailure(stderr: string): boolean {
 }
 
 /**
- * Reads and validates the current Azure CLI account.
+ * Reads and validates the selected Azure CLI account without changing the default account.
  *
+ * @param subscriptionId - Subscription to inspect; omitted selects the current CLI account.
  * @returns Validated login status. Command and parsing failures are returned in `error`.
  */
-async function readLoginStatus(): Promise<AzureLoginStatus> {
+async function readLoginStatus(subscriptionId?: string): Promise<AzureLoginStatus> {
   try {
-    const { stdout, stderr } = await runCommandAsync('az', ['account', 'show', '-o', 'json']);
+    const args = ['account', 'show', '-o', 'json'];
+    if (subscriptionId !== undefined) args.push('--subscription', subscriptionId);
+    const { stdout, stderr } = await runCommandAsync('az', args);
     const accountOutput = stdout.trim();
     const errorOutput = stderr.trim();
 
@@ -160,36 +164,18 @@ async function readLoginStatus(): Promise<AzureLoginStatus> {
   }
 }
 
-let observedAccount: string | undefined;
-let latestAccountObservation: Promise<AzureLoginStatus> | undefined;
-
 /**
  * Reads the current account and invalidates cached authentication on external changes.
- * Overlapping reads follow the newest observation instead of publishing stale results.
+ * Overlapping reads follow the newest active observation instead of publishing stale results.
+ * @param subscriptionId - Optional subscription selector; omitted reads the default CLI account.
+ * @param signal - Optional abort signal to retire canceled observations without blocking peers.
  * @returns Validated account status; lookup failures invalidate the previous context.
  */
-export function getLoginStatus(): Promise<AzureLoginStatus> {
-  const observation: Promise<AzureLoginStatus> = readLoginStatus().then(status => {
-    if (latestAccountObservation && latestAccountObservation !== observation) {
-      return latestAccountObservation;
-    }
-    const identity = JSON.stringify([
-      status.isLoggedIn,
-      status.username,
-      status.tenantId,
-      status.subscriptionId,
-      status.environmentName,
-    ]);
-    if (identity !== observedAccount) {
-      observedAccount = identity;
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('azure-account-change'));
-      }
-    }
-    return status;
-  });
-  latestAccountObservation = observation;
-  return observation;
+export function getLoginStatus(
+  subscriptionId?: string,
+  signal?: AbortSignal
+): Promise<AzureLoginStatus> {
+  return observeLoginStatus(readLoginStatus, subscriptionId, signal);
 }
 
 /**
