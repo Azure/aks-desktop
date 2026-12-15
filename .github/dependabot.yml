@@ -28,14 +28,62 @@ updates:
   # Group security updates per plugin/package (one PR per directory) without
   # enabling weekly version-update churn across plugins.
   - package-ecosystem: 'npm'
-    directories:
-      - '/plugins/*'
-      - '/packages/headlamp-source'
+    directory: '/plugins/aks-desktop'
     schedule:
       interval: 'weekly'
     open-pull-requests-limit: 0
     groups:
-      plugin-security:
+      aks-desktop-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/plugins/aks-desktop-theme'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      aks-desktop-theme-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/plugins/developer-cluster'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      developer-cluster-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/plugins/insights-plugin'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      insights-plugin-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/plugins/plugin-catalog'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      plugin-catalog-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/packages/headlamp-source'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      headlamp-source-security:
         applies-to: security-updates
         patterns: ['*']
 
