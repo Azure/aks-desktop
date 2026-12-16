@@ -2,15 +2,28 @@
 // Licensed under the Apache 2.0.
 
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
+const preview = vi.hoisted(() => ({ bastionTunnel: false }));
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
-  useTranslation: () => ({ t: (text: string) => text }),
+  useTranslation: () => ({
+    t: (text: string, vars?: Record<string, string>) =>
+      text.replace(/\{\{(\w+)\}\}/g, (_, key) => vars?.[key] ?? key),
+  }),
 }));
+vi.mock('../../hooks/usePreviewFeatures', () => ({ usePreviewFeatures: () => preview }));
+vi.mock('../../utils/azure/az-bastion', () => ({ discoverBastions: vi.fn() }));
 
-import { setClusterSettings, setPrivateApiServerFact } from '../../utils/shared/clusterSettings';
+import { discoverBastions } from '../../utils/azure/az-bastion';
+import {
+  getClusterSettings,
+  setClusterSettings,
+  setPrivateApiServerFact,
+} from '../../utils/shared/clusterSettings';
+import { bastion, results } from './__fixtures__/bastions';
+import ForgetBastionMenuItem from './ForgetBastionMenuItem';
 import PrivateClusterStatus from './PrivateClusterStatus';
 
 const PUBLIC_SERVER = 'https://aks-1-dns-abc123.hcp.eastus.azmk8s.io:443';
@@ -35,6 +48,8 @@ function StatusCell({
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  preview.bastionTunnel = false;
+  vi.resetAllMocks();
 });
 
 describe('PrivateClusterStatus', () => {
@@ -144,6 +159,68 @@ describe('PrivateClusterStatus', () => {
     );
     expect(screen.getByText('Unavailable')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Private cluster' })).toBeInTheDocument();
+  });
+
+  test('shows discovery only for a known-private row with Azure scope and the flag on', () => {
+    const cluster = { name: 'aks-1', server: PRIVATE_SERVER };
+    const cell = render(<StatusCell cluster={cluster} />);
+    preview.bastionTunnel = true;
+    cell.rerender(<StatusCell cluster={cluster} />);
+    expect(screen.queryByRole('button', { name: 'Find Bastions' })).not.toBeInTheDocument();
+    act(() =>
+      setClusterSettings(cluster.name, {
+        azureRegistration: { subscriptionId: 'sub-demo', resourceGroup: 'rg-demo' },
+      })
+    );
+    expect(screen.getByRole('button', { name: 'Find Bastions' })).toBeInTheDocument();
+    expect(discoverBastions).not.toHaveBeenCalled();
+    act(() => setPrivateApiServerFact(cluster.name, false));
+    expect(screen.queryByRole('button', { name: 'Find Bastions' })).not.toBeInTheDocument();
+  });
+
+  test('remembers from the status dialog, updates the row and menu, and forgets without a reload', async () => {
+    const cluster = { name: 'aks-1', server: PRIVATE_SERVER };
+    const settings = {
+      azureRegistration: { subscriptionId: 'sub-demo', resourceGroup: 'rg-demo' },
+      headlampOwned: true,
+    };
+    setClusterSettings(cluster.name, settings);
+    const bastionChoice = bastion('hub-bastion');
+    vi.mocked(discoverBastions).mockResolvedValue(results({ usable: [bastionChoice] }));
+    const handleMenuClose = vi.fn();
+    const row = () => (
+      <>
+        <StatusCell cluster={cluster} defaultStatus={<button>Connect</button>} />
+        <ul role="menu">
+          <ForgetBastionMenuItem cluster={cluster} handleMenuClose={handleMenuClose} />
+        </ul>
+      </>
+    );
+    preview.bastionTunnel = true;
+    const view = render(row());
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Find Bastions' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Remember for this cluster' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.getByText('via hub-bastion')).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Forget Bastion' })).toBeInTheDocument();
+
+    preview.bastionTunnel = false;
+    view.rerender(row());
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Find Bastions' })).not.toBeInTheDocument();
+    expect(screen.queryByText('via hub-bastion')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument();
+    expect(getClusterSettings(cluster.name).bastion?.name).toBe('hub-bastion');
+
+    preview.bastionTunnel = true;
+    view.rerender(row());
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Forget Bastion' }));
+    expect(handleMenuClose).toHaveBeenCalledOnce();
+    expect(getClusterSettings(cluster.name)).toEqual(settings);
+    expect(screen.queryByText('via hub-bastion')).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
   });
 
   test('shows and hides the marker when the settings store changes, without reload', () => {

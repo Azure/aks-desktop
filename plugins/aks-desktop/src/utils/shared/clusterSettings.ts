@@ -1,6 +1,12 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 
+/** A user's saved Bastion choice, not a verified connection. */
+export interface BastionChoice {
+  id: string;
+  name: string;
+}
+
 /** Persisted Headlamp settings associated with one canonical cluster identity. */
 export interface ClusterSettings {
   /** Namespace restriction retained for existing cluster visibility behavior. */
@@ -37,6 +43,8 @@ export interface ClusterSettings {
    * `true` is private, `false` is public, and absence means not known yet.
    */
   privateApiServer?: boolean;
+  /** Bastion explicitly chosen for this cluster. */
+  bastion?: BastionChoice;
   /** Additional Headlamp-owned settings preserved during read-modify-write updates. */
   [key: string]: unknown;
 }
@@ -152,4 +160,17 @@ export function setPrivateApiServerFact(clusterName: string, isPrivate: boolean 
     return;
   }
   setClusterSettings(clusterName, { ...settings, privateApiServer: isPrivate });
+}
+
+/** Saves only the Bastion choice, keeping every other cluster setting. */
+export function rememberBastion(clusterName: string, { id, name }: BastionChoice): void {
+  setClusterSettings(clusterName, { ...getClusterSettings(clusterName), bastion: { id, name } });
+}
+
+/** Removes the remembered Bastion without changing any other cluster setting. */
+export function forgetBastion(clusterName: string): void {
+  const settings = getClusterSettings(clusterName);
+  if (!('bastion' in settings)) return;
+  delete settings.bastion;
+  setClusterSettings(clusterName, settings);
 }
