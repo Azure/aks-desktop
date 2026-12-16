@@ -43,7 +43,7 @@ export default function PrivateClusterStatus({
     return null;
   }
   const privateLabel = t('Private cluster');
-  const hasDefaultStatus = defaultStatus != null;
+  const hasDefaultStatus = defaultStatus !== null && defaultStatus !== undefined;
 
   return (
     <Box display="flex" alignItems="center" gap={1} width="fit-content">
