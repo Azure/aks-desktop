@@ -43,18 +43,22 @@ export default function PrivateClusterStatus({
   if (!isPrivate) {
     return null;
   }
-  const status = isUnavailable(error) ? (
-    <Typography variant="body2">{t('Private cluster')}</Typography>
-  ) : (
-    defaultStatus ?? <Typography variant="body2">{t('Private cluster')}</Typography>
-  );
+  const privateLabel = t('Private cluster');
+  const status = isUnavailable(error) ? null : defaultStatus;
 
   return (
     <Box display="flex" alignItems="center" gap={1} width="fit-content">
-      <Box component="span" display="inline-flex" aria-hidden data-testid="private-cluster-lock">
+      <Box
+        component="span"
+        display="inline-flex"
+        role={status == null ? undefined : 'img'}
+        aria-label={status == null ? undefined : privateLabel}
+        aria-hidden={status == null ? true : undefined}
+        data-testid="private-cluster-lock"
+      >
         <Icon icon="mdi:lock-outline" width={16} />
       </Box>
-      {status}
+      {status ?? <Typography variant="body2">{privateLabel}</Typography>}
     </Box>
   );
 }
