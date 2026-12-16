@@ -79,6 +79,7 @@ The current stack is pinned to Headlamp PR #7505 at
 | `0081` | Headlamp pluginctl install isolation | Downstream-only; prevents a hoisted parent TypeScript from building the local file dependency |
 | `0082` | Headlamp app coverage declarations | Downstream-only; keeps the isolated desktop `tsc` check explicit about the CommonJS helper API |
 | `0083` | Headlamp disabled-plugin theme fallback | Downstream-only; prevents a cached theme from surviving after its plugin is disabled |
+| `0084` | Headlamp effective-alias tests | Downstream-only; aligns the distribution test suite with the pin's effective kubeconfig alias contract |
 
 The former carried patches `5681`, `7505`, `7605`, `7683`, `8025`, `8095`,
 `8147`, `8265`, `8329`, `8354`, `8518`, `8519`, `8822`, and `8823` are included

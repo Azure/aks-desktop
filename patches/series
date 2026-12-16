@@ -2,3 +2,4 @@
 0081 source 0081-headlamp-pluginctl-isolated-prepare.patch
 0082 source 0082-headlamp-app-coverage-types.patch
 0083 source 0083-headlamp-disabled-plugin-theme-fallback.patch
+0084 source 0084-headlamp-stateless-alias-tests.patch

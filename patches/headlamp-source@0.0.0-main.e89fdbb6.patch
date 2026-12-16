@@ -82,6 +82,54 @@ index 2baad64959466e6cca470bbecf7692b880fa9033..3a2ed19f897a1b45ed26dcfbd07f4d75
    }
  
    return currentTheme ?? defaultAppThemes[0];
+diff --git a/source/frontend/src/stateless/index.test.ts b/source/frontend/src/stateless/index.test.ts
+index b891a3b1c743442b12636eedcca0379c9d917049..a2925b9a6f64986aeb659970566052ae4f4da063 100644
+--- a/source/frontend/src/stateless/index.test.ts
++++ b/source/frontend/src/stateless/index.test.ts
+@@ -1135,7 +1135,7 @@ describe('fetchStatelessClusterKubeConfigs', () => {
+         if (!dynamicEnabled) {
+           await storeStatelessClusterKubeconfig(btoa(JSON.stringify({ contexts: [] })));
+           expect(reset.mock.calls.map(([name]) => name).sort()).toEqual(
+-            ['browser-alias', 'shared', ...(hasBrowserMatch ? [hub.name] : [])].sort()
++            ['browser-alias', 'shared'].sort()
+           );
+           reset.mockClear();
+         }
+@@ -1143,7 +1143,7 @@ describe('fetchStatelessClusterKubeConfigs', () => {
+           publish(includeMember, dynamicEnabled);
+           // Wait for a later write transaction on the same store to drain the route lookups.
+           await storeStatelessClusterKubeconfig(btoa(JSON.stringify({ contexts: [] })));
+-          expect(reset.mock.calls).toEqual(dynamicEnabled && hasBrowserMatch ? [[hub.name]] : []);
++          expect(reset.mock.calls).toEqual([]);
+           reset.mockClear();
+         }
+       } finally {
+@@ -1238,10 +1238,12 @@ describe('fetchStatelessClusterKubeConfigs', () => {
+       try {
+         // Another tab adds the document before this tab's next configuration poll.
+         await storeStatelessClusterKubeconfig(document);
+-        await expect(findKubeconfigByClusterName('management')).resolves.toBe(document);
++        await expect(findKubeconfigByClusterName('management')).resolves.toBe(
++          displayedName === 'management' ? document : null
++        );
+         await expect(getRequestKubeconfig('management')).resolves.toBeNull();
+         await expect(getRequestKubeconfig('ordinary')).resolves.toBe(document);
+-        await expect(findKubeconfigByClusterName(member.name)).resolves.toBe(document);
++        await expect(findKubeconfigByClusterName(member.name)).resolves.toBeNull();
+         await expect(getRequestKubeconfig(member.name)).resolves.toBeNull();
+         await expect(getRequestKubeconfig('local-member')).resolves.toBe(document);
+ 
+@@ -1267,7 +1269,9 @@ describe('fetchStatelessClusterKubeConfigs', () => {
+             isDynamicClusterEnabled: true,
+           })
+         );
+-        await expect(getRequestKubeconfig('management')).resolves.toBe(document);
++        await expect(getRequestKubeconfig('management')).resolves.toBe(
++          displayedName === 'management' ? document : null
++        );
+       } finally {
+         store.dispatch(
+           setConfig({
 diff --git a/source/plugins/pluginctl/package.json b/source/plugins/pluginctl/package.json
 index 587e6144a25d8d5c533a67bed5885babf75420bf..eb0f66869f0f3312b072217881065d78417f7139 100644
 --- a/source/plugins/pluginctl/package.json

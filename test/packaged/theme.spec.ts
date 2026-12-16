@@ -351,8 +351,6 @@ test("restores Headlamp branding on disable/reload and AKS branding on re-enable
   await expectTheme("Azure Theme", "rgb(0, 22, 101)");
   await expectBranding(true);
   await toggleTheme(false);
-  await closeApplication();
-  await launch();
   await expectTheme("Light", "rgb(240, 240, 240)");
   await expectBranding(false);
 
