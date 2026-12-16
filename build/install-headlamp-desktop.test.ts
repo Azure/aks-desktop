@@ -166,7 +166,7 @@ for (const changed of [
     assert.deepEqual(fixture.commands, [
       'frontend:ci --prefer-offline --no-audit --no-fund --omit=dev',
       '.:run backend:build',
-      'app:ci --prefer-offline --no-audit --no-fund',
+      'app:ci --prefer-offline --no-audit --no-fund --workspaces=false --install-links=false',
     ]);
     verifyHeadlampDependencyCache(fixture.sourceDir, fixture.rootDir, fixture.env);
   });
@@ -429,7 +429,7 @@ test('installs only the Headlamp dependencies required by desktop packaging', t 
   assert.deepEqual(fixture.commands, [
     'frontend:ci --prefer-offline --no-audit --no-fund --omit=dev',
     '.:run backend:build',
-    'app:ci --prefer-offline --no-audit --no-fund',
+    'app:ci --prefer-offline --no-audit --no-fund --workspaces=false --install-links=false',
   ]);
   assert.equal(fixture.commands.length, HEADLAMP_DESKTOP_INSTALL_STEPS.length);
 });
@@ -444,7 +444,7 @@ test('can defer backend compilation to the architecture-aware package hook', t =
 
   assert.deepEqual(fixture.commands, [
     'frontend:ci --prefer-offline --no-audit --no-fund --omit=dev',
-    'app:ci --prefer-offline --no-audit --no-fund',
+    'app:ci --prefer-offline --no-audit --no-fund --workspaces=false --install-links=false',
   ]);
 });
 
@@ -459,7 +459,9 @@ test('installs only app dependencies when reusing prepared frontend assets', t =
     }
   );
 
-  assert.deepEqual(fixture.commands, ['app:ci --prefer-offline --no-audit --no-fund']);
+  assert.deepEqual(fixture.commands, [
+    'app:ci --prefer-offline --no-audit --no-fund --workspaces=false --install-links=false',
+  ]);
 });
 
 test('stops the Headlamp desktop install at the first failed step', t => {

@@ -25,6 +25,11 @@ const { reusePluginDependencies, writePluginDependencyMarker } = require(
 
 const ROOT_DIR = path.dirname(__dirname);
 const CLEAN_INSTALL_ARGS = ['ci', '--prefer-offline', '--no-audit', '--no-fund'] as const;
+const APP_CLEAN_INSTALL_ARGS = [
+  ...CLEAN_INSTALL_ARGS,
+  '--workspaces=false',
+  '--install-links=false',
+] as const;
 const PRODUCTION_INSTALL_ARGS = [...CLEAN_INSTALL_ARGS, '--omit=dev'] as const;
 const DEPENDENCY_CONTEXT = '.aks-desktop-headlamp-context';
 
@@ -50,7 +55,7 @@ export const HEADLAMP_DESKTOP_INSTALL_STEPS = [
   {
     name: 'install Headlamp app dependencies',
     relativeDirectory: 'app',
-    args: CLEAN_INSTALL_ARGS,
+    args: APP_CLEAN_INSTALL_ARGS,
   },
 ] as const;
 
