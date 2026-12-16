@@ -105,3 +105,24 @@ describe('DeployPure — quota warnings', () => {
     expect(screen.queryByText(/resource quota warning/i)).not.toBeInTheDocument();
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+describe('DeployPure — flex scroll layout', () => {
+  it('grows the YAML resource list with a 200px minimum height and bounds tall error banners', () => {
+    renderStory(YamlWithObjects.args!, {
+      deployResult: 'error',
+      deployMessage: Array.from({ length: 15 }, (_, i) => `Resource ${i + 1} failed`).join('\n'),
+    });
+
+    const alert = screen.getByRole('alert');
+    expect(getComputedStyle(alert).maxHeight).toBe('160px');
+    expect(getComputedStyle(alert).overflowY).toBe('auto');
+    expect(getComputedStyle(alert).flexShrink).toBe('0');
+
+    const firstResourceCard = screen.getByText('api-server').closest('.MuiPaper-root')!;
+    const stack = firstResourceCard.parentElement as HTMLElement;
+    expect(getComputedStyle(stack).flexGrow).toBe('1');
+    expect(getComputedStyle(stack).minHeight).toBe('200px');
+    expect(getComputedStyle(stack).overflowY).toBe('auto');
+  });
+});

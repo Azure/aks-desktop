@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 
+import { Box } from '@mui/material';
 import { Meta, StoryFn } from '@storybook/react';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -12,7 +13,9 @@ export default {
   decorators: [
     (Story: any) => (
       <MemoryRouter>
-        <Story />
+        <Box sx={{ height: '70vh' }}>
+          <Story />
+        </Box>
       </MemoryRouter>
     ),
   ],
