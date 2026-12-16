@@ -482,6 +482,9 @@ export function installHeadlampDesktopDependencies(
             `Installing Headlamp ${step.relativeDirectory}: cache missing or stale.`,
           );
         }
+        for (const group of step.cacheGroups) {
+          dependencyPaths(source, rootDir, group.relativeDirectory);
+        }
         runStep(step.args, directory, env);
         for (const group of step.cacheGroups) {
           dependencyPaths(source, rootDir, group.relativeDirectory);

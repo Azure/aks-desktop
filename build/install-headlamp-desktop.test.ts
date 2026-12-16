@@ -665,7 +665,12 @@ for (const relative of [
 }
 
 for (const after of ["frontend", "."]) {
-  for (const relative of ["app", "app/node_modules"]) {
+  for (const relative of [
+    "app",
+    "app/node_modules",
+    "plugins/pluginctl",
+    "plugins/pluginctl/node_modules",
+  ]) {
     test(`revalidates ${relative} after the ${after} lifecycle callback`, (t) => {
       const fixture = desktopCacheFixture(t);
       installHeadlampDesktopDependencies(
@@ -677,8 +682,12 @@ for (const after of ["frontend", "."]) {
         path.join(os.tmpdir(), "redirected-headlamp-install-"),
       );
       t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
-      const externalProject = path.join(outside, "app");
-      fs.cpSync(path.join(fixture.sourceDir, "app"), externalProject, {
+      const projectRelative = relative.replace(/[\\/]node_modules$/, "");
+      const externalProject = path.join(
+        outside,
+        path.basename(projectRelative),
+      );
+      fs.cpSync(path.join(fixture.sourceDir, projectRelative), externalProject, {
         recursive: true,
       });
       const sentinel = path.join(
@@ -701,7 +710,7 @@ for (const after of ["frontend", "."]) {
               const linked = path.join(fixture.sourceDir, relative);
               fs.renameSync(linked, `${linked}-original`);
               fs.symlinkSync(
-                relative === "app"
+                !relative.endsWith("node_modules")
                   ? externalProject
                   : path.join(externalProject, "node_modules"),
                 linked,
