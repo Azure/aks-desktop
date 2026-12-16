@@ -687,9 +687,13 @@ for (const after of ["frontend", "."]) {
         outside,
         path.basename(projectRelative),
       );
-      fs.cpSync(path.join(fixture.sourceDir, projectRelative), externalProject, {
-        recursive: true,
-      });
+      fs.cpSync(
+        path.join(fixture.sourceDir, projectRelative),
+        externalProject,
+        {
+          recursive: true,
+        },
+      );
       const sentinel = path.join(
         externalProject,
         "node_modules",
