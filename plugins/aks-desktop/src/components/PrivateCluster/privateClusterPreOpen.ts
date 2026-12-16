@@ -12,8 +12,8 @@ import { privateClusterUnreachableMessage } from './privateClusterMessage';
  * or may be, private can't be reached from this network, it blocks opening
  * with a clear message instead of Headlamp's generic connection error.
  *
- * Only a network failure or timeout shows the message; 401/403 and other API
- * errors keep Headlamp's own errors. A cluster not yet known to be private is
+ * Only the probe's own deadline can trigger the message. API errors and opaque
+ * proxy responses stay with Headlamp. A cluster not yet known to be private is
  * confirmed by one ARM read, and the answer is stored for the cluster list.
  * Later work inserts the Bastion picker and tunnel start before the throw.
  *

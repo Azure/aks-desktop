@@ -7,25 +7,17 @@ import { ApiProxy } from '@kinvolk/headlamp-plugin/lib';
 const PROBE_TIMEOUT_MS = 5_000;
 
 /**
- * Status codes for a request that never reached the API server: Headlamp's proxy
- * answers 502 when it can't connect, and a gateway may answer 504. A 503 can come
- * from a live API server, so it keeps its own error like any other status.
- */
-const UNREACHABLE_STATUSES = new Set([502, 504]);
-
-/**
- * Result of {@link probeApiServer}: `unreachable` is a network failure or a
- * timeout; `error` is any other failure, such as 401 or 403.
+ * Result of {@link probeApiServer}: `unreachable` means the probe hit its own
+ * deadline; `error` leaves the failure to Headlamp.
  */
 export type ApiServerProbeResult = 'reachable' | 'unreachable' | 'error';
 
 /**
- * Asks the cluster's API server for `/version` through Headlamp, and tells a
- * network failure apart from an API error.
+ * Asks the cluster's API server for `/version` through Headlamp with a bounded wait.
  *
  * @param cluster - Kubeconfig context name.
  * @param signal - Cancels the check; cancellation rejects instead of resolving.
- * @returns Whether the API server answered, couldn't be reached, or answered with an error.
+ * @returns Whether the check succeeded, hit its deadline, or failed for another reason.
  */
 export async function probeApiServer(
   cluster: string,
@@ -44,13 +36,12 @@ export async function probeApiServer(
       signal: controller.signal,
     });
     return 'reachable';
-  } catch (error) {
+  } catch {
     signal?.throwIfAborted();
-    if (controller.signal.aborted) {
-      return 'unreachable';
-    }
-    const status = (error as { status?: unknown } | null)?.status;
-    return typeof status === 'number' && UNREACHABLE_STATUSES.has(status) ? 'unreachable' : 'error';
+    // The cluster proxy's 502 has no body or cause code. It can mean a dial,
+    // TLS, or credential-plugin failure. Don't infer reachability from HTTP
+    // status (including gateway timeouts) or status text.
+    return controller.signal.aborted ? 'unreachable' : 'error';
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);

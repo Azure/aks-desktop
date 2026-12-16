@@ -21,8 +21,8 @@ const selectPrivateFact = (settings: ClusterSettings): boolean | undefined =>
   settings.clusterType === 'aksarc' ? false : settings.privateApiServer;
 
 /**
- * Cluster list status for private AKS clusters. Adds a lock to Headlamp's own
- * status, except for an unreachable row, which gets the clearer private label.
+ * Adds a lock to Headlamp's status for private AKS clusters. The row error has
+ * no reliable reachability cause, so the marker never replaces Headlamp's status.
  * Returns `null` for every other cluster so Headlamp shows its own status.
  *
  * Headlamp calls registered status callbacks as plain functions inside their own
@@ -30,7 +30,6 @@ const selectPrivateFact = (settings: ClusterSettings): boolean | undefined =>
  */
 export default function PrivateClusterStatus({
   cluster,
-  error,
   defaultStatus,
 }: PrivateClusterStatusProps): React.ReactElement | null {
   const { t } = useTranslation();
@@ -44,30 +43,21 @@ export default function PrivateClusterStatus({
     return null;
   }
   const privateLabel = t('Private cluster');
-  const status = isUnavailable(error) ? null : defaultStatus;
+  const hasDefaultStatus = defaultStatus != null;
 
   return (
     <Box display="flex" alignItems="center" gap={1} width="fit-content">
       <Box
         component="span"
         display="inline-flex"
-        role={status == null ? undefined : 'img'}
-        aria-label={status == null ? undefined : privateLabel}
-        aria-hidden={status == null ? true : undefined}
+        role={hasDefaultStatus ? 'img' : undefined}
+        aria-label={hasDefaultStatus ? privateLabel : undefined}
+        aria-hidden={hasDefaultStatus ? undefined : true}
         data-testid="private-cluster-lock"
       >
         <Icon icon="mdi:lock-outline" width={16} />
       </Box>
-      {status ?? <Typography variant="body2">{privateLabel}</Typography>}
+      {defaultStatus ?? <Typography variant="body2">{privateLabel}</Typography>}
     </Box>
   );
-}
-
-/** Whether Headlamp reports the proxy/network failure used by the pre-open flow. */
-function isUnavailable(error: unknown): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  const status = (error as { status?: unknown }).status;
-  return status === 408 || status === 502 || status === 504;
 }
