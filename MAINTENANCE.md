@@ -70,39 +70,23 @@ maintain. npm combines them into the tracked
 
 ### Carried patches
 
-The current stack is rebased onto Headlamp main at
-`7ce01fceac891f6dba09420cb102ad6ba7ecc519`:
+The current stack is pinned to Headlamp PR #7505 at
+`4bbd1d006893f7ae03cca792f4bc8f39d366461b`:
 
 | Patch | Upstream source | Carried revision |
 | --- | --- | --- |
 | `0080` | AKS Desktop compatibility marker | Downstream-only; context rebased for series order |
-| `5681` | [Cluster status fall-through, PR #5681](https://github.com/kubernetes-sigs/headlamp/pull/5681) | `e989736c5ad1441592c9a74e1d55260eeafa13da` (merged upstream in `b49841fcbffec19e84ea4a6e782cccc0c96036f8`, after the pin; test store seeded from `initialState` and unused `useMemo` import dropped to fit the pin) |
-| `7505` | [Cluster pre-open hooks and proxy lifecycle, PR #7505](https://github.com/kubernetes-sigs/headlamp/pull/7505) | `0df913771474f27a00552cc55951612d70ac072f` (rebased carried range, including upstream quit fix `d28a80377719e35b232eee7ba91aebbe08b21f49`) |
-| `7605` | [Activity resize guard from Headlamp PR #7605](https://github.com/kubernetes-sigs/headlamp/pull/7605) | `02b96b773e3b8453ea4961f286acb269751f82a9` only |
-| `7683` | [Legacy GitHub token migration, PR #7683](https://github.com/kubernetes-sigs/headlamp/pull/7683) | `1a60fa08ae7651b898a243280f3742d769255134` |
-| `8147` | [Private GitHub browser OAuth, PR #8147](https://github.com/kubernetes-sigs/headlamp/pull/8147) | `1146185af190ec0d0426f81f06f5d664bc8d1c3d` |
-| `8329` | [Activity renderer test timer isolation, kubernetes-sigs/headlamp#8329](https://github.com/kubernetes-sigs/headlamp/pull/8329) | `6f0a49b49cd701b10408e19c8c5d820636e6e8f5` |
-| `8518` | [Kubeconfig null contexts, PR #8518](https://github.com/kubernetes-sigs/headlamp/pull/8518) | `946c24c7b0541c1ddabb1691e58a9c07ee87d99d` (merged upstream in `1cd5ad766eae562129942927e9e252aea3ae2a9c`, after the pin) |
-| `8519` | [Plugin cluster delete handler, PR #8519](https://github.com/kubernetes-sigs/headlamp/pull/8519) | `ad4ef506e0762f892153f53fedb01cd5922fbbc5` (rebased onto `7505`, which keeps the built-in Delete beside plugin menu items) |
-| `8822` | [Plugin translation for non-React code, PR #8822](https://github.com/kubernetes-sigs/headlamp/pull/8822) | `e3008e0a2f6ed75a974258e986eebf33d6282b46` (merged upstream in `14eeffdf0bf7db84551565c43883d69fbd89f758`, after the pin; docs, example plugin and `headlamp-plugin` package hunks dropped; `pluginLib` snapshot adapted) |
-| `8823` | [Cluster status `defaultStatus`, PR #8823](https://github.com/kubernetes-sigs/headlamp/pull/8823) | `37134ee859254424d55e00d81c0150a2283b4933` (merged upstream in `656479b62951279e48ec0a4ec7bf3dafe7f10627`, after the pin; adapted on top of `5681`; generated API docs and registry JSDoc dropped) |
+| `0081` | Headlamp pluginctl install isolation | Downstream-only; prevents a hoisted parent TypeScript from building the local file dependency |
 
-Patches `0072` (PR #7958), `7685`, `7712`, `7726`, `7727`, `7731`, `7744`, and
-`7746` are included in this pin and no longer carried. Keep each numbered
+The former carried patches `5681`, `7505`, `7605`, `7683`, `8025`, `8095`,
+`8147`, `8265`, `8329`, `8354`, `8518`, `8519`, `8822`, and `8823` are included
+in this pin and no longer carried. Keep each numbered
 patch refresh or removal in its own commit, followed by the source pin,
 generated aggregate, metadata, and integration-test updates.
 
-The `7505` patch replaces the legacy `0071` filename. It retains the existing
-carried range and adds only the upstream quit-ordering follow-up, not unrelated
-later changes from that PR. Its context is rebased after the downstream-only
-`0080` marker to preserve numeric series order.
-The follow-up resumes quit on a new event-loop turn after cleanup.
-Keep this ordering when refreshing the patch: an immediately resolved cleanup
-must not re-enter Electron's original prevented `before-quit` dispatch.
-
-Patch `7605` carries only the missing-window guard for delayed activity resize
-callbacks, not the resource-map feature from that PR. It prevents callbacks that
-outlive a frontend test window from throwing during teardown.
+PR #7505 is now the pinned Headlamp source rather than a carried patch. Refresh
+the pin again when that PR advances. The remaining downstream patches are
+limited to the AKS host marker and package-install compatibility.
 
 ### Update the Headlamp commit
 

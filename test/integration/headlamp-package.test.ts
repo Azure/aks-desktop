@@ -47,11 +47,11 @@ test('the installed package is a complete pinned source distribution', () => {
   assert.deepEqual(packageManifest.files, ['source', 'src']);
   assert.equal(packageManifest.repository.url, 'https://github.com/kubernetes-sigs/headlamp.git');
   assert.deepEqual(rootManifest.headlampSource, {
-    revision: '7ce01fceac891f6dba09420cb102ad6ba7ecc519',
+    revision: '4bbd1d006893f7ae03cca792f4bc8f39d366461b',
   });
   assert.deepEqual(packageManifest.headlampSource, {
     ...rootManifest.headlampSource,
-    goVersion: '1.26.10',
+    goVersion: '1.26.12',
   });
   for (const file of [
     'package.json',
