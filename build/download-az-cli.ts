@@ -23,6 +23,7 @@ import {
   normalizedRequirementLines,
   unexpectedInstalledWheelFiles,
 } from './azure-cli-verification';
+import { HttpDownloadError, withDownloadRetry } from './download-retry';
 import {
   generateUnixAzWrapperScript,
   generateUnixPythonWrapperScript,
@@ -210,7 +211,7 @@ fs.mkdirSync(TARGET_DIR, { recursive: true });
 /**
  * Download a file from a URL
  */
-async function downloadFile(url: string, outputPath: string): Promise<void> {
+async function downloadFileOnce(url: string, outputPath: string): Promise<void> {
   console.log(`Downloading from ${url}...`);
 
   return new Promise((resolve, reject) => {
@@ -226,13 +227,21 @@ async function downloadFile(url: string, outputPath: string): Promise<void> {
           return;
         }
         file.close();
-        fs.unlinkSync(outputPath);
-        downloadFile(redirectUrl, outputPath).then(resolve).catch(reject);
+        fs.rmSync(outputPath, { force: true });
+        downloadFileOnce(redirectUrl, outputPath).then(resolve).catch(reject);
         return;
       }
 
       if (response.statusCode !== 200) {
-        reject(new Error(`Failed to download: HTTP ${response.statusCode}`));
+        response.resume();
+        file.destroy();
+        fs.rmSync(outputPath, { force: true });
+        reject(
+          new HttpDownloadError(
+            `Failed to download: HTTP ${response.statusCode}`,
+            response.statusCode
+          )
+        );
         return;
       }
 
@@ -245,15 +254,29 @@ async function downloadFile(url: string, outputPath: string): Promise<void> {
     });
 
     request.on('error', (err) => {
-      fs.unlinkSync(outputPath);
+      file.destroy();
+      fs.rmSync(outputPath, { force: true });
       reject(err);
     });
 
     file.on('error', (err) => {
-      fs.unlinkSync(outputPath);
+      fs.rmSync(outputPath, { force: true });
       reject(err);
     });
   });
+}
+
+async function downloadFile(url: string, outputPath: string): Promise<void> {
+  await withDownloadRetry(
+    () => downloadFileOnce(url, outputPath),
+    {
+      onRetry: (error, attempt, delayMs) => {
+        console.warn(
+          `Download attempt ${attempt} failed; retrying in ${delayMs / 1000}s: ${error}`
+        );
+      },
+    }
+  );
 }
 
 /**

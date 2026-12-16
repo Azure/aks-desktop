@@ -27,7 +27,7 @@ index 7afe4fdf869497a3aadc3ead7aa990ce2d63000c..11bb5816270fa5d94cc92f077d912522
      "@langchain/langgraph": "1.4.9",
 diff --git a/source/app/scripts/coverage.d.ts b/source/app/scripts/coverage.d.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..be6448f9d91df9c66eddd93c3cf09ba6307b1c73
+index 0000000000000000000000000000000000000000..4ef2592967bfeddc27f204935f9d846a060fdf30
 --- /dev/null
 +++ b/source/app/scripts/coverage.d.ts
 @@ -0,0 +1,7 @@
@@ -39,7 +39,7 @@ index 0000000000000000000000000000000000000000..be6448f9d91df9c66eddd93c3cf09ba6
 +): Promise<unknown>;
 +export function createCoveragePlugin(): unknown;
 diff --git a/source/frontend/src/components/App/themeSlice.ts b/source/frontend/src/components/App/themeSlice.ts
-index 2baad64959466e6cca470bbecf7692b880fa9033..3a2ed19f897a1b45ed26dcfbd07f4d751602e3f6 100644
+index 2baad64959466e6cca470bbecf7692b880fa9033..43c7df00ea661aed7699d8a440cd3d9c2d05a149 100644
 --- a/source/frontend/src/components/App/themeSlice.ts
 +++ b/source/frontend/src/components/App/themeSlice.ts
 @@ -18,6 +18,7 @@ import { createSlice, PayloadAction } from '@reduxjs/toolkit';
@@ -61,7 +61,12 @@ index 2baad64959466e6cca470bbecf7692b880fa9033..3a2ed19f897a1b45ed26dcfbd07f4d75
          // Remove cached theme name so that getThemeName returns theme that
          // preferred by OS and not the cached name
          setAppTheme('');
-@@ -197,20 +200,6 @@ export const useCurrentAppTheme = () => {
+@@ -193,24 +196,10 @@ export const useCurrentAppTheme = () => {
+   }
+   const allThemes = useAppThemes();
+ 
+-  let currentTheme = allThemes.find(it => it.name === themeName);
++  const currentTheme = allThemes.find(it => it.name === themeName);
  
    if (currentTheme) {
      localStorage.setItem(currentThemeCacheKey, JSON.stringify(currentTheme));

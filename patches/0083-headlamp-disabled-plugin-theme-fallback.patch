@@ -4,8 +4,8 @@ Date: Wed, 16 Dec 2026 19:00:00 +0000
 Subject: [PATCH] app: Stop using disabled plugin themes after load
 
 ---
- frontend/src/components/App/themeSlice.ts | 19 +++----
- 1 file changed, 4 insertions(+), 15 deletions(-)
+ frontend/src/components/App/themeSlice.ts | 20 ++++----
+ 1 file changed, 5 insertions(+), 15 deletions(-)
 
 diff --git a/frontend/src/components/App/themeSlice.ts b/frontend/src/components/App/themeSlice.ts
 index 2baad6495..3a2ed19f8 100644
@@ -30,7 +30,12 @@ index 2baad6495..3a2ed19f8 100644
          // Remove cached theme name so that getThemeName returns theme that
          // preferred by OS and not the cached name
          setAppTheme('');
-@@ -197,20 +200,6 @@ export const useCurrentAppTheme = () => {
+@@ -194,24 +197,10 @@ export const useCurrentAppTheme = () => {
+   }
+   const allThemes = useAppThemes();
+ 
+-  let currentTheme = allThemes.find(it => it.name === themeName);
++  const currentTheme = allThemes.find(it => it.name === themeName);
  
    if (currentTheme) {
      localStorage.setItem(currentThemeCacheKey, JSON.stringify(currentTheme));

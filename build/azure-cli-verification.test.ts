@@ -21,6 +21,7 @@ import {
   readRequiredAzureCliExtensions,
   unexpectedInstalledWheelFiles,
 } from "./azure-cli-verification";
+import { HttpDownloadError, withDownloadRetry } from "./download-retry";
 
 const tempDirs: string[] = [];
 
@@ -275,6 +276,50 @@ test("authenticates locked wheelhouses before cache reuse", () => {
   );
   assert.match(installer, /windowsExtensionInstallArguments/);
   assert.doesNotMatch(installer, /'extension', 'add', '-n'/);
+});
+
+test("retries transient download failures with bounded backoff", async () => {
+  const delays: number[] = [];
+  let attempts = 0;
+  const result = await withDownloadRetry(
+    async () => {
+      attempts++;
+      if (attempts === 1) throw new HttpDownloadError("gateway timeout", 504);
+      if (attempts === 2) throw new Error("connection reset");
+      return "downloaded";
+    },
+    {
+      delay: async (milliseconds) => {
+        delays.push(milliseconds);
+      },
+    }
+  );
+
+  assert.equal(result, "downloaded");
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [5_000, 10_000]);
+});
+
+test("does not retry permanent download failures", async () => {
+  let attempts = 0;
+  await assert.rejects(
+    withDownloadRetry(async () => {
+      attempts++;
+      throw new HttpDownloadError("not found", 404);
+    }),
+    /not found/
+  );
+  assert.equal(attempts, 1);
+});
+
+test("NSIS stub verification retries pinned image pulls", () => {
+  const script = fs.readFileSync(
+    path.join(__dirname, "nsis-aslr", "build-stubs.sh"),
+    "utf8"
+  );
+  assert.match(script, /docker pull --platform linux\/amd64 "\$IMAGE"/);
+  assert.match(script, /"\$attempt" -ge 4/);
+  assert.match(script, /sleep "\$delay"/);
 });
 
 test("loads Azure CLI staging without executing the installer", async () => {
