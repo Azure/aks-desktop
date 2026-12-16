@@ -1,12 +1,12 @@
 {
   "name": "@headlamp-k8s/headlamp-source",
-  "version": "0.0.0-main.4bbd1d00",
+  "version": "0.0.0-main.e89fdbb6",
   "description": "Headlamp source assembly and npm build entry points",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/kubernetes-sigs/headlamp.git",
-    "commit": "4bbd1d006893f7ae03cca792f4bc8f39d366461b"
+    "commit": "e89fdbb6837af46594fd52b91dd41d00b4dda7fd"
   },
   "engines": {
     "node": ">=22.22.2",
@@ -31,8 +31,8 @@
     "build:app:mac": "npm --prefix source run app:package:mac",
     "build:app:win": "npm --prefix source run app:package:win",
     "build:app:unpacked": "npm --prefix source run app:build",
-    "build:container": "docker buildx build --pull --platform=local --build-arg HEADLAMP_SOURCE_COMMIT=4bbd1d006893f7ae03cca792f4bc8f39d366461b --build-arg HEADLAMP_BUILD_MANIFEST -t ghcr.io/headlamp-k8s/headlamp:0.0.0-main.4bbd1d00 -f source/Dockerfile source",
-    "build:plugins-container": "docker buildx build --pull --platform=local -t ghcr.io/headlamp-k8s/plugins:0.0.0-main.4bbd1d00 -f source/Dockerfile.plugins source",
+    "build:container": "docker buildx build --pull --platform=local --build-arg HEADLAMP_SOURCE_COMMIT=e89fdbb6837af46594fd52b91dd41d00b4dda7fd --build-arg HEADLAMP_BUILD_MANIFEST -t ghcr.io/headlamp-k8s/headlamp:0.0.0-main.e89fdbb6 -f source/Dockerfile source",
+    "build:plugins-container": "docker buildx build --pull --platform=local -t ghcr.io/headlamp-k8s/plugins:0.0.0-main.e89fdbb6 -f source/Dockerfile.plugins source",
     "start": "npm --prefix source run start:with-app",
     "start:backend": "npm --prefix source run start:backend",
     "start:frontend": "npm --prefix source run start:frontend",
@@ -57,7 +57,7 @@
     "typescript": "^6.0.3"
   },
   "headlampSource": {
-    "revision": "4bbd1d006893f7ae03cca792f4bc8f39d366461b",
+    "revision": "e89fdbb6837af46594fd52b91dd41d00b4dda7fd",
     "goVersion": "1.26.12"
   }
 }

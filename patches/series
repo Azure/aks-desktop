@@ -1,2 +1,4 @@
 0080 source 0080-headlamp-aks-desktop-host-marker.patch
 0081 source 0081-headlamp-pluginctl-isolated-prepare.patch
+0082 source 0082-headlamp-app-coverage-types.patch
+0083 source 0083-headlamp-disabled-plugin-theme-fallback.patch

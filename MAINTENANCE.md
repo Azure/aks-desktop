@@ -71,12 +71,14 @@ maintain. npm combines them into the tracked
 ### Carried patches
 
 The current stack is pinned to Headlamp PR #7505 at
-`4bbd1d006893f7ae03cca792f4bc8f39d366461b`:
+`e89fdbb6837af46594fd52b91dd41d00b4dda7fd`:
 
 | Patch | Upstream source | Carried revision |
 | --- | --- | --- |
 | `0080` | AKS Desktop compatibility marker | Downstream-only; context rebased for series order |
 | `0081` | Headlamp pluginctl install isolation | Downstream-only; prevents a hoisted parent TypeScript from building the local file dependency |
+| `0082` | Headlamp app coverage declarations | Downstream-only; keeps the isolated desktop `tsc` check explicit about the CommonJS helper API |
+| `0083` | Headlamp disabled-plugin theme fallback | Downstream-only; prevents a cached theme from surviving after its plugin is disabled |
 
 The former carried patches `5681`, `7505`, `7605`, `7683`, `8025`, `8095`,
 `8147`, `8265`, `8329`, `8354`, `8518`, `8519`, `8822`, and `8823` are included
@@ -86,7 +88,7 @@ generated aggregate, metadata, and integration-test updates.
 
 PR #7505 is now the pinned Headlamp source rather than a carried patch. Refresh
 the pin again when that PR advances. The remaining downstream patches are
-limited to the AKS host marker and package-install compatibility.
+limited to AKS compatibility and installation behavior.
 
 ### Update the Headlamp commit
 

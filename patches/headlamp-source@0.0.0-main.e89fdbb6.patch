@@ -1,0 +1,97 @@
+diff --git a/source/app/electron/preload.ts b/source/app/electron/preload.ts
+index 623d9a70e4b4d476f7a3b58a02d05011c6c09325..003ae8a9be42fa0aee1a0d36625cc710c923621b 100644
+--- a/source/app/electron/preload.ts
++++ b/source/app/electron/preload.ts
+@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld('desktopApi', {
+     capabilitySecret: string
+   ): Promise<StartProxyResult> =>
+     ipcRenderer.invoke('start-cluster-proxy', { ...target, capabilitySecret }),
++  // Compatibility marker used by AI Assistant to identify AKS Desktop.
++  registerAKSCluster: () => undefined,
+   send: (channel: string, data: unknown) => {
+     // allowed channels
+     const validChannels = [
+diff --git a/source/app/package.json b/source/app/package.json
+index 7afe4fdf869497a3aadc3ead7aa990ce2d63000c..11bb5816270fa5d94cc92f077d912522a9343d05 100644
+--- a/source/app/package.json
++++ b/source/app/package.json
+@@ -240,6 +240,9 @@
+       "semver@7": "^7.8.6"
+     }
+   },
++  "allowScripts": {
++    "electron": true
++  },
+   "dependencies": {
+     "@langchain/core": "1.2.7",
+     "@langchain/langgraph": "1.4.9",
+diff --git a/source/app/scripts/coverage.d.ts b/source/app/scripts/coverage.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..be6448f9d91df9c66eddd93c3cf09ba6307b1c73
+--- /dev/null
++++ b/source/app/scripts/coverage.d.ts
+@@ -0,0 +1,7 @@
++export function instrumentCode(source: string, filename: string): Promise<string>;
++export function mergeCoverage(
++  unitFile: string,
++  rawDirectory: string,
++  reportDirectory: string
++): Promise<unknown>;
++export function createCoveragePlugin(): unknown;
+diff --git a/source/frontend/src/components/App/themeSlice.ts b/source/frontend/src/components/App/themeSlice.ts
+index 2baad64959466e6cca470bbecf7692b880fa9033..3a2ed19f897a1b45ed26dcfbd07f4d751602e3f6 100644
+--- a/source/frontend/src/components/App/themeSlice.ts
++++ b/source/frontend/src/components/App/themeSlice.ts
+@@ -18,6 +18,7 @@ import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+ import { useSelector } from 'react-redux';
+ import { AppTheme } from '../../lib/AppTheme';
+ import {
++  AUTOMATIC_THEME_PREFERENCE_KEY,
+   clearSystemTheme,
+   getThemeName,
+   getUserSelectedThemeName,
+@@ -133,7 +134,9 @@ const themeSlice = createSlice({
+     /** Checks if the selected theme name doesn't exist anymore and sets a fallback */
+     ensureValidThemeName(state) {
+       const existingTheme = state.appThemes.find(it => it.name === state.name);
+-      if (!existingTheme) {
++      const automaticTheme = localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY);
++      const automaticThemeExists = state.appThemes.some(it => it.name === automaticTheme);
++      if (!existingTheme || (automaticTheme && !automaticThemeExists)) {
+         // Remove cached theme name so that getThemeName returns theme that
+         // preferred by OS and not the cached name
+         setAppTheme('');
+@@ -197,20 +200,6 @@ export const useCurrentAppTheme = () => {
+ 
+   if (currentTheme) {
+     localStorage.setItem(currentThemeCacheKey, JSON.stringify(currentTheme));
+-  } else {
+-    // Try to load cached theme
+-    const cachedThemeRaw = localStorage.getItem(currentThemeCacheKey);
+-    if (cachedThemeRaw) {
+-      try {
+-        const cachedTheme = JSON.parse(cachedThemeRaw) as AppTheme | undefined;
+-
+-        if (cachedTheme && cachedTheme?.name === themeName) {
+-          currentTheme = cachedTheme;
+-        }
+-      } catch (e) {
+-        console.debug('Failed to parse cached theme from localStorage:', e);
+-      }
+-    }
+   }
+ 
+   return currentTheme ?? defaultAppThemes[0];
+diff --git a/source/plugins/pluginctl/package.json b/source/plugins/pluginctl/package.json
+index 587e6144a25d8d5c533a67bed5885babf75420bf..eb0f66869f0f3312b072217881065d78417f7139 100644
+--- a/source/plugins/pluginctl/package.json
++++ b/source/plugins/pluginctl/package.json
+@@ -17,7 +17,7 @@
+   "private": false,
+   "scripts": {
+     "test": "npm run build:tests && node dist/test-pluginctl.js",
+-    "prepare": "node -e \"let t;try{t=require.resolve('typescript/bin/tsc')}catch(e){if(e.code==='MODULE_NOT_FOUND')process.exit(0);throw e}require('fs').rmSync('dist',{recursive:true,force:true});require('child_process').execFileSync(process.execPath,[t,'-p','tsconfig.build.json'],{stdio:'inherit'})\"",
++    "prepare": "node -e \"const fs=require('fs'),path=require('path');const t=path.join(process.cwd(),'node_modules','typescript','bin','tsc');if(!fs.existsSync(t))process.exit(0);fs.rmSync('dist',{recursive:true,force:true});require('child_process').execFileSync(process.execPath,[t,'-p','tsconfig.build.json'],{stdio:'inherit'})\"",
+     "prepack": "npm run build",
+     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && node node_modules/typescript/bin/tsc -p tsconfig.build.json",
+     "build:tests": "npm run build && node node_modules/typescript/bin/tsc -p tsconfig.json",

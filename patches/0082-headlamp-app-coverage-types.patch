@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AKS Desktop
+Date: Wed, 16 Dec 2026 18:30:00 +0000
+Subject: [PATCH] app: Declare desktop coverage helper exports
+
+---
+ app/scripts/coverage.d.ts | 7 +++++++
+ 1 file changed, 7 insertions(+)
+ create mode 100644 app/scripts/coverage.d.ts
+
+diff --git a/app/scripts/coverage.d.ts b/app/scripts/coverage.d.ts
+new file mode 100644
+index 0000000000000..e2ef9d5a1d2b0
+--- /dev/null
++++ b/app/scripts/coverage.d.ts
+@@ -0,0 +1,7 @@
++export function instrumentCode(source: string, filename: string): Promise<string>;
++export function mergeCoverage(
++  unitFile: string,
++  rawDirectory: string,
++  reportDirectory: string
++): Promise<unknown>;
++export function createCoveragePlugin(): unknown;

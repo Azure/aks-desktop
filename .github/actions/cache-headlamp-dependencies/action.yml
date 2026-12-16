@@ -1,5 +1,5 @@
 name: Cache and install Headlamp dependencies
-description: Restore verified frontend/app installs and save clean snapshots before packaging.
+description: Restore verified frontend/app/pluginctl installs and save clean snapshots before packaging.
 
 runs:
   using: composite
