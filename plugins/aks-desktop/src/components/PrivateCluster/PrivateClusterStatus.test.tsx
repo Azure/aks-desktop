@@ -26,7 +26,7 @@ function StatusCell({
   defaultStatus = <span>Headlamp status</span>,
 }: {
   cluster: { name: string; server?: string };
-  error?: { status?: number } | null;
+  error?: unknown;
   defaultStatus?: React.ReactNode;
 }) {
   return PrivateClusterStatus({ cluster, error, defaultStatus });
@@ -113,17 +113,20 @@ describe('PrivateClusterStatus', () => {
     expect(screen.queryByText('Private cluster')).not.toBeInTheDocument();
   });
 
-  test('labels an unavailable private cluster instead of replacing it with unavailable text', () => {
+  test.each([
+    [408, 'Request timed-out'],
+    [502, ''],
+    [504, 'Gateway Timeout'],
+  ])('keeps Headlamp status for HTTP %s with no known failure cause', (status, message) => {
     render(
       <StatusCell
         cluster={{ name: 'manual-1', server: PRIVATE_SERVER }}
-        error={{ status: 502 }}
+        error={Object.assign(new Error(message), { status })}
         defaultStatus={<span>Unavailable</span>}
       />
     );
-    expect(screen.getByText('Private cluster')).toBeInTheDocument();
-    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument();
-    expect(screen.getByTestId('private-cluster-lock')).toBeInTheDocument();
+    expect(screen.getByText('Unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Private cluster' })).toBeInTheDocument();
   });
 
   test('shows and hides the marker when the settings store changes, without reload', () => {

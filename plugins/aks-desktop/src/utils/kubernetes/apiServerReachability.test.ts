@@ -33,9 +33,15 @@ describe('probeApiServer', () => {
     );
   });
 
-  test.each([502, 504])('unreachable when the proxy answers %s', async status => {
-    mockClusterRequest.mockRejectedValue(statusError(status));
-    await expect(probeApiServer('aks-1')).resolves.toBe('unreachable');
+  test.each([
+    [408, 'Request timed-out'],
+    [502, ''],
+    [502, 'Bad Gateway'],
+    [502, 'Unreachable'],
+    [504, 'Gateway Timeout'],
+  ])('leaves HTTP %s (%j) to Headlamp without a known failure cause', async (status, message) => {
+    mockClusterRequest.mockRejectedValue(Object.assign(new Error(message), { status }));
+    await expect(probeApiServer('aks-1')).resolves.toBe('error');
   });
 
   test.each([401, 403, 404, 500, 503])(
