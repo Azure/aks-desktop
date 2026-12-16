@@ -84,7 +84,7 @@ describe('PrivateClusterStatus', () => {
         defaultStatus={<span>Active</span>}
       />
     );
-    expect(screen.getByTestId('private-cluster-lock')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Private cluster' })).toBeInTheDocument();
     expect(screen.getByText('Active')).toBeInTheDocument();
     expect(screen.queryByText('Private cluster')).not.toBeInTheDocument();
   });
@@ -98,7 +98,7 @@ describe('PrivateClusterStatus', () => {
       />
     );
     expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument();
-    expect(screen.getByTestId('private-cluster-lock')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Private cluster' })).toBeInTheDocument();
   });
 
   test.each([401, 403, 503])('keeps Headlamp status for a %s response', status => {
