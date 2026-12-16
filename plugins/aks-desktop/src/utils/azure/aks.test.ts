@@ -317,7 +317,30 @@ describe('Azure AKS utilities', () => {
   test.each([
     ['private', true, {}, true],
     ['public clears a stale fact', false, { privateApiServer: true }, false],
-    ['unknown keeps the stored fact', undefined, { privateApiServer: true }, true],
+    [
+      'unknown keeps the fact for the same scope, regardless of case',
+      undefined,
+      {
+        azureRegistration: { subscriptionId: 'SUB-1', resourceGroup: 'RG-1' },
+        privateApiServer: true,
+      },
+      true,
+    ],
+    [
+      'unknown clears a public fact from another resource group',
+      undefined,
+      {
+        azureRegistration: { subscriptionId: 'sub-1', resourceGroup: 'rg-2' },
+        privateApiServer: false,
+      },
+      undefined,
+    ],
+    [
+      'unknown does not carry over an unscoped fact',
+      undefined,
+      { privateApiServer: true },
+      undefined,
+    ],
     ['unknown stores nothing', undefined, {}, undefined],
   ])(
     'persists the private API server fact on registration: %s',
@@ -570,11 +593,20 @@ describe('Azure AKS utilities', () => {
 
     reconcileRegisteredClusterNames(['removed-cluster-name']);
     reconcileRegisteredClusterNames([]);
+    mocks.getClusterSettings.mockReturnValue({
+      azureRegistration: { subscriptionId: 'first-sub', resourceGroup: 'first-rg' },
+      privateApiServer: true,
+      allowedNamespaces: ['keep'],
+    });
 
     await expect(
-      registerAKSCluster('second-sub', 'second-rg', 'removed-cluster-name', undefined, false)
+      registerAKSCluster('second-sub', 'second-rg', 'removed-cluster-name')
     ).resolves.toEqual(successResult);
 
+    expect(mocks.setClusterSettings).toHaveBeenLastCalledWith('removed-cluster-name', {
+      azureRegistration: { subscriptionId: 'second-sub', resourceGroup: 'second-rg' },
+      allowedNamespaces: ['keep'],
+    });
     expect(desktopRegisterAKSCluster).toHaveBeenNthCalledWith(
       2,
       'second-sub',

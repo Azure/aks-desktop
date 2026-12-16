@@ -127,7 +127,7 @@ function scopeIsKnown(
  * @param clusterName - Kubeconfig cluster name whose settings are updated.
  * @param subscriptionId - Azure subscription containing the cluster.
  * @param resourceGroup - Azure resource group containing the cluster.
- * @param privateApiServer - Whether the API server is private; `undefined` keeps the stored fact.
+ * @param privateApiServer - Whether the API server is private; `undefined` keeps a fact only for the same Azure scope.
  * @returns Nothing.
  */
 function persistRegistrationScope(
@@ -141,6 +141,9 @@ function persistRegistrationScope(
   delete settings.clusterType;
   delete settings.subscriptionId;
   delete settings.resourceGroup;
+  if (!scopeMatches(settings.azureRegistration, subscriptionId, resourceGroup)) {
+    delete settings.privateApiServer;
+  }
   setClusterSettings(clusterName, {
     ...settings,
     azureRegistration: { subscriptionId, resourceGroup },
