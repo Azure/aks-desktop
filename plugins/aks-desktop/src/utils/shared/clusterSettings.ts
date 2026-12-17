@@ -32,11 +32,20 @@ export interface ClusterSettings {
     accentColor?: string;
     icon?: string;
   };
+  /**
+   * Whether the cluster's API server is private, as last confirmed from Azure.
+   * `true` is private, `false` is public, and absence means not known yet.
+   */
+  privateApiServer?: boolean;
   /** Additional Headlamp-owned settings preserved during read-modify-write updates. */
   [key: string]: unknown;
 }
 
-const CLUSTER_SETTINGS_PREFIX = 'cluster_settings.';
+/** Prefix of the localStorage keys that hold cluster settings. */
+export const CLUSTER_SETTINGS_PREFIX = 'cluster_settings.';
+
+/** Window event dispatched after this window writes any cluster settings. */
+export const CLUSTER_SETTINGS_CHANGED_EVENT = 'aks-desktop:cluster-settings-changed';
 
 /**
  * Resolves the stored settings key for a case-insensitive cluster identity.
@@ -124,4 +133,23 @@ export function getClusterSettings(clusterName: string): ClusterSettings {
  */
 export function setClusterSettings(clusterName: string, settings: ClusterSettings): void {
   localStorage.setItem(findClusterSettingsKey(clusterName), JSON.stringify(settings));
+  window.dispatchEvent(new Event(CLUSTER_SETTINGS_CHANGED_EVENT));
+}
+
+/**
+ * Stores whether the cluster's API server is private, keeping every other setting.
+ * A known answer replaces the stored one; an unknown answer leaves it alone.
+ *
+ * @param clusterName - Cluster whose settings are updated.
+ * @param isPrivate - `true` for private, `false` for public, `undefined` when not known.
+ */
+export function setPrivateApiServerFact(clusterName: string, isPrivate: boolean | undefined): void {
+  if (isPrivate === undefined) {
+    return;
+  }
+  const settings = getClusterSettings(clusterName);
+  if (settings.privateApiServer === isPrivate) {
+    return;
+  }
+  setClusterSettings(clusterName, { ...settings, privateApiServer: isPrivate });
 }

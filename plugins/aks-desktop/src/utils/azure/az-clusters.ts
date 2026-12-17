@@ -25,6 +25,8 @@ interface ManagedClusterResource {
     powerState?: { code?: string } | null;
     aadProfile?: { enableAzureRBAC?: boolean; [key: string]: unknown } | null;
     agentPoolProfiles?: { count?: number; vmSize?: string }[] | null;
+    apiServerAccessProfile?: { enablePrivateCluster?: boolean | null } | null;
+    privateFQDN?: string | null;
   } | null;
 }
 
@@ -53,6 +55,15 @@ async function listManagedClusters(
 }
 
 /**
+ * Keeps an explicit private API server flag; anything else stays unknown.
+ * @param value - `apiServerAccessProfile.enablePrivateCluster` from ARM.
+ * @returns The flag, or `undefined` when ARM did not say.
+ */
+function privateFlag(value: boolean | null | undefined): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+/**
  * Maps a managed AKS resource to the existing discovery summary shape.
  * @param cluster - Raw ARM managed cluster resource.
  * @param subscription - Owning subscription GUID.
@@ -75,6 +86,8 @@ function managedClusterSummary(
     status: properties.provisioningState,
     powerState: properties.powerState?.code || 'Unknown',
     nodeCount: properties.agentPoolProfiles?.reduce((sum, pool) => sum + (pool.count || 0), 0) || 0,
+    isPrivate: privateFlag(properties.apiServerAccessProfile?.enablePrivateCluster),
+    privateFqdn: properties.privateFQDN || undefined,
     // Preserve the existing per-path summary shapes and CLI-facing AAD casing.
     ...(allSubscriptions
       ? { id: cluster.id, vmSize: properties.agentPoolProfiles?.[0]?.vmSize || '' }

@@ -74,6 +74,13 @@ export interface ManagedClusterDetails {
       /** ARM-cased Azure RBAC flag; false is distinct from absent/null. */
       enableAzureRBAC?: boolean | null;
     } | null;
+    /** API server access; `enablePrivateCluster` marks a private cluster. */
+    apiServerAccessProfile?: {
+      /** Whether the API server is only reachable from private networks. */
+      enablePrivateCluster?: boolean | null;
+    } | null;
+    /** Private API server FQDN, set only for private clusters. */
+    privateFQDN?: string | null;
     /** Network implementation and policy-engine capabilities. */
     networkProfile?: {
       /** Policy engine; capability projection defaults missing/empty values to none. */

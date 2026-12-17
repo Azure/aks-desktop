@@ -151,6 +151,39 @@ describe('managed cluster discovery', () => {
     );
   });
 
+  test('ARM fallback and all-subscription listing carry the private API server flag', async () => {
+    const privateCluster = {
+      ...resource('private'),
+      properties: {
+        ...resource('private').properties,
+        apiServerAccessProfile: { enablePrivateCluster: true },
+        privateFQDN: 'private.privatelink.westus.azmk8s.io',
+      },
+    };
+    const noFqdn = {
+      ...resource('no-fqdn'),
+      properties: { apiServerAccessProfile: { enablePrivateCluster: true } },
+    };
+    const publicCluster = {
+      ...resource('public'),
+      properties: { apiServerAccessProfile: { enablePrivateCluster: false } },
+    };
+    mocks.fetch.mockImplementation(async () =>
+      json({ value: [privateCluster, noFqdn, publicCluster, resource('unknown')] })
+    );
+    const expected = [
+      { isPrivate: true, privateFqdn: 'private.privatelink.westus.azmk8s.io' },
+      { isPrivate: true, privateFqdn: undefined },
+      { isPrivate: false, privateFqdn: undefined },
+      { isPrivate: undefined, privateFqdn: undefined },
+    ];
+    const pick = (rows: any[]) =>
+      rows.map(({ isPrivate, privateFqdn }) => ({ isPrivate, privateFqdn }));
+
+    expect(pick(await getClusters(subscription))).toEqual(expected);
+    expect(pick((await getClusters()).slice(0, 4))).toEqual(expected);
+  });
+
   test('AAD filter excludes missing/null profiles but keeps false RBAC', async () => {
     mocks.fetch.mockResolvedValue(
       json({ value: [resource(), { properties: { aadProfile: null } }, { properties: null }] })
