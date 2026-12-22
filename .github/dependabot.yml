@@ -1,14 +1,102 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+# Dependabot update configuration for npm manifests and GitHub Actions.
+# See https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
 
 version: 2
 updates:
-  - package-ecosystem: 'npm' # See documentation for possible values
-    directory: '/' # Location of package manifests
+  - package-ecosystem: 'npm'
+    directory: '/'
     schedule:
       interval: 'weekly'
+    # TypeScript 7 removes the JS compiler API used by
+    # packages/headlamp-source/test/script-docs.test.ts.
+    ignore:
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
+    groups:
+      root-security:
+        applies-to: security-updates
+        patterns: ['*']
+      root-minor-patch:
+        applies-to: version-updates
+        update-types: ['minor', 'patch']
+        patterns: ['*']
+      root-major:
+        applies-to: version-updates
+        update-types: ['major']
+        patterns: ['*']
+
+  # Group security updates per plugin/package (one PR per directory) without
+  # enabling weekly version-update churn across plugins.
+  - package-ecosystem: 'npm'
+    directory: '/plugins/aks-desktop'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      aks-desktop-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/plugins/aks-desktop-theme'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      aks-desktop-theme-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/plugins/developer-cluster'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      developer-cluster-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/plugins/insights-plugin'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      insights-plugin-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/plugins/plugin-catalog'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      plugin-catalog-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: 'npm'
+    directory: '/packages/headlamp-source'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    groups:
+      headlamp-source-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  # .config/npm must match root package.json's packageManager field
+  # (enforced by build/windows-ci.test.cjs), so update npm manually together.
+  - package-ecosystem: 'npm'
+    directory: '/.config/npm'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: '*'
+
   - package-ecosystem: 'github-actions'
     directories:
       - '/'
@@ -16,3 +104,15 @@ updates:
       - '/.github/actions/cache-headlamp-dependencies'
     schedule:
       interval: 'weekly'
+    groups:
+      actions-security:
+        applies-to: security-updates
+        patterns: ['*']
+      actions-minor-patch:
+        applies-to: version-updates
+        update-types: ['minor', 'patch']
+        patterns: ['*']
+      actions-major:
+        applies-to: version-updates
+        update-types: ['major']
+        patterns: ['*']
