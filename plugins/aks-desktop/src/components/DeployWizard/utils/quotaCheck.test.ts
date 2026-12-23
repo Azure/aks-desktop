@@ -73,6 +73,55 @@ describe('checkResourceQuota', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('treats equivalent CPU and memory quantities as equal', async () => {
+    mockedClusterRequest.mockResolvedValue(
+      makeQuotaResponse(
+        { 'requests.cpu': '1001m', 'requests.memory': '1.001G', 'limits.cpu': '0.5Ki' },
+        { 'requests.cpu': '0', 'requests.memory': '0', 'limits.cpu': '0' }
+      )
+    );
+    const doc = makeDeployment('app', {
+      requests: { cpu: '1.001', memory: '1001M' },
+      limits: { cpu: '512' },
+    });
+    await expect(checkResourceQuota([doc], 'test-ns')).resolves.toEqual([]);
+  });
+
+  it('does not warn when fractional memory quantities total exactly the remaining quota', async () => {
+    mockedClusterRequest.mockResolvedValue(
+      makeQuotaResponse({ 'requests.memory': '0.3Mi' }, { 'requests.memory': '0' })
+    );
+    const doc = makeDeployment('app', {
+      requests: { memory: '0.1Mi' },
+    });
+    doc.spec.template.spec.containers.push({
+      name: 'sidecar',
+      resources: { requests: { memory: '0.2Mi' } },
+    });
+
+    await expect(checkResourceQuota([doc], 'test-ns')).resolves.toEqual([]);
+  });
+
+  it('does not warn when used quota and a fractional request exactly meet the hard limit', async () => {
+    mockedClusterRequest.mockResolvedValue(
+      makeQuotaResponse({ 'requests.memory': '1Gi' }, { 'requests.memory': '1023.7Mi' })
+    );
+    const doc = makeDeployment('app', { requests: { memory: '0.3Mi' } });
+
+    await expect(checkResourceQuota([doc], 'test-ns')).resolves.toEqual([]);
+  });
+
+  it('warns when a 1-byte request exceeds a full 1Pi memory quota', async () => {
+    mockedClusterRequest.mockResolvedValue(
+      makeQuotaResponse({ 'requests.memory': '1Pi' }, { 'requests.memory': '1Pi' })
+    );
+    const doc = makeDeployment('app', { requests: { memory: '1' } });
+
+    const warnings = await checkResourceQuota([doc], 'test-ns');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0].resource).toBe('requests.memory');
+  });
+
   it('returns warning when memory request exceeds remaining quota', async () => {
     mockedClusterRequest.mockResolvedValue(
       makeQuotaResponse(
