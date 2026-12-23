@@ -79,6 +79,34 @@ function writeNpmFixture(
   );
 }
 
+/**
+ * Renames a directory with bounded retries for Windows handle-release races.
+ *
+ * @param source - Existing fixture path.
+ * @param destination - New fixture path.
+ */
+function renameFixtureDirectory(source: string, destination: string): void {
+  const waitArray = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    try {
+      fs.renameSync(source, destination);
+      return;
+    } catch (error) {
+      const code =
+        error instanceof Error && "code" in error
+          ? String(error.code)
+          : undefined;
+      if (
+        attempt === 6 ||
+        (code !== "EACCES" && code !== "EBUSY" && code !== "EPERM")
+      ) {
+        throw error;
+      }
+      Atomics.wait(waitArray, 0, 0, attempt * 50);
+    }
+  }
+}
+
 function desktopCacheFixture(t: TestContext) {
   const rootDir = fs.mkdtempSync(
     path.join(os.tmpdir(), "headlamp-dependency-cache-"),
@@ -819,7 +847,7 @@ for (const relative of [
     t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
     const linked = path.join(fixture.sourceDir, relative);
     const destination = path.join(outside, "dependencies");
-    fs.renameSync(linked, destination);
+    renameFixtureDirectory(linked, destination);
     fs.symlinkSync(destination, linked, "junction");
     const sentinel = path.join(
       destination,
@@ -909,7 +937,7 @@ for (const after of ["frontend", "."]) {
               if ((path.relative(fixture.sourceDir, cwd) || ".") !== after)
                 return;
               const linked = path.join(fixture.sourceDir, relative);
-              fs.renameSync(linked, `${linked}-original`);
+              renameFixtureDirectory(linked, `${linked}-original`);
               fs.symlinkSync(
                 !relative.endsWith("node_modules")
                   ? externalProject
