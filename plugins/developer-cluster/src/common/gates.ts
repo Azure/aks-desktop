@@ -8,6 +8,7 @@
 import { KubernetesVersionOption } from '../cli/commands';
 import { ConsentKind } from '../contract/capability';
 import { isClusterName } from '../contract/clusterName';
+import { isKubernetesDistribution } from '../contract/devctl';
 import { consentKind, environmentBlockers } from '../workflow/environment';
 import { WorkflowState } from '../workflow/store';
 import { SetupDraft } from './setupDraft';
@@ -40,19 +41,21 @@ export function versionAvailable(
 }
 
 /**
- * The inputs Create accepts, also checked by Create: a valid name and an available version.
+ * The inputs Create accepts, also checked by Create: a valid name, a supported distribution and
+ * an available version.
  *
- * @param draft - The cluster name and the selected catalog `version`.
+ * @param draft - The cluster name, distribution and selected catalog `version`.
  * @param state - The workflow state, which holds the catalog.
- * @returns True for a valid name and an available version; false before the catalog is read.
+ * @returns True for valid inputs; false before the catalog is read.
  */
 export function configurationValid(
-  draft: Pick<SetupDraft, 'name' | 'kubernetesVersion'>,
+  draft: Pick<SetupDraft, 'name' | 'distribution' | 'kubernetesVersion'>,
   state: WorkflowState
 ): boolean {
   const { kubernetesVersion } = draft;
   return (
     isClusterName(draft.name) &&
+    isKubernetesDistribution(draft.distribution) &&
     kubernetesVersion !== null &&
     state.versions !== null &&
     versionAvailable(state.versions, kubernetesVersion)

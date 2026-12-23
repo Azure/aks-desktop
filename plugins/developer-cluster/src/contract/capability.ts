@@ -6,7 +6,11 @@
 // the plugin's own queries. A malformed local context throws LocalContextError.
 
 import { isClusterName } from './clusterName';
-import { LOCAL_CONTEXT_MANAGED_BY } from './devctl';
+import {
+  isKubernetesDistribution,
+  KubernetesDistribution,
+  LOCAL_CONTEXT_MANAGED_BY,
+} from './devctl';
 
 /**
  * The WSL check's result: `ready` when `wsl --status` succeeds and WSL's default version is 2
@@ -25,6 +29,11 @@ export type ConsentKind = 'install';
 export interface LocalTarget {
   /** The cluster name the CLI recorded in `context_info.name`. */
   name: string;
+  /**
+   * `context_info.distribution`, which the CLI derives from the guest kubeconfig it read. Null
+   * when absent, as with CLIs before 2026-11-24, or not a distribution this plugin offers.
+   */
+  distribution: KubernetesDistribution | null;
   /**
    * `context_info.kubernetesVersion`, supplied through `--kubernetes-version`.
    * Null when no version metadata is present; a credentials refresh may preserve earlier metadata.
@@ -121,9 +130,9 @@ export function isLocalContext(cluster: unknown): boolean {
 /**
  * The target a Headlamp cluster entry describes, or null when it is not Developer Cluster's context. The
  * context name is `meta_data.originalName`, because a custom display name replaces `name`; `name`
- * is the list name. A
- * local context without a valid cluster name or context name, or with a version or image that is
- * not a string, throws; a missing or empty version or image is unknown (null).
+ * is the list name. A local context without a valid cluster name or context name, or with a
+ * version or image that is not a string, throws; a missing or empty version or image, and a
+ * missing or unsupported distribution, is unknown (null).
  *
  * @param cluster - A Headlamp cluster entry from `/config`.
  * @returns The decoded target, or null for another context.
@@ -138,6 +147,7 @@ export function decodeLocalContext(cluster: unknown): LocalTarget | null {
   if (typeof kubernetesVersion !== 'string' || typeof image !== 'string') fail();
   return {
     name: info.name,
+    distribution: isKubernetesDistribution(info.distribution) ? info.distribution : null,
     kubernetesVersion: kubernetesVersion || null,
     image: image || null,
     contextName,
