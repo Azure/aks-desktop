@@ -409,6 +409,17 @@ test("exposes the AKS marker while the proxy capability remains protected", asyn
     success: false,
     error: "Cluster proxy capability is invalid.",
   });
+  const applicationProcessForExit = applicationProcess;
+  if (!applicationProcessForExit) {
+    throw new Error("Packaged application process is unavailable");
+  }
+  const exited = once(applicationProcessForExit, "exit");
+  void app.evaluate(({ app }) => app.exit(0)).catch(() => undefined);
+  await withTimeout(
+    exited,
+    10_000,
+    "the security probe application to exit",
+  );
 });
 
 test("preserves an explicit user theme across disable, re-enable and app restart", async () => {

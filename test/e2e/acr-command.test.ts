@@ -14,6 +14,8 @@ const cp = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const [directory, platform, binary, args] = process.argv.slice(1);
+const pathKey = process.argv[5] ?? 'PATH';
+const quotePath = process.argv[6] === 'true';
 const fs = require('node:fs');
 const path = require('node:path');
 const simulateFailure = JSON.parse(args).includes('--offline-fail');
@@ -35,7 +37,9 @@ const nativeSetTimeout = global.setTimeout;
 global.setTimeout = (fn, ms, ...rest) =>
   nativeSetTimeout(fn, ms > 55000 && ms <= 60000 ? 20 : ms, ...rest);
 Object.defineProperty(process, 'platform', { value: platform });
-process.env.PATH = directory;
+delete process.env.PATH;
+delete process.env.Path;
+process.env[pathKey] = quotePath ? '"' + directory + '"' : directory;
 process.env.PATHEXT = '.exe;.cmd';
 process.env.comspec = 'cmd.exe';
 const launches = [];
@@ -73,8 +77,14 @@ cp.spawn = (file, argv, options) => {
 };
 cp.spawnSync = (file, argv, options) => {
   if (file.endsWith('where.exe')) {
-    const executable = fs.existsSync(path.join(directory, 'az.exe')) ? 'az.exe' : 'az.cmd';
-    return { status: 0, stdout: path.join(directory, executable) + '\r\n' };
+    const candidates = [
+      path.join(directory, 'az.exe'),
+      path.join(directory, 'az.cmd'),
+    ];
+    const executable = candidates.find(candidate => fs.existsSync(candidate));
+    return executable
+      ? { status: 0, stdout: executable + '\r\n' }
+      : { status: 1, stdout: '' };
   }
   launches.push({ launcher: 'spawnSync', file, args: argv, timeout: options.timeout });
   return { status: mode === '--offline-cleanup-error' ? 1 : 0 };
@@ -92,15 +102,23 @@ async function launch(
   platform: string,
   binary: string,
   args: string[],
-  nativeAz = false
+  nativeAz = false,
+  createAz = true,
+  pathKey = 'PATH',
+  quotePath = false
 ) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'aksd-acr-command-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  await fs.writeFile(path.join(directory, nativeAz ? 'az.exe' : 'az.cmd'), '@echo off\r\n');
+  if (createAz) {
+    await fs.writeFile(path.join(directory, nativeAz ? 'az.exe' : 'az.cmd'), '@echo off\r\n');
+  }
   await fs.writeFile(path.join(directory, 'gh.exe'), 'fixture');
   const result = spawnSync(
     process.execPath,
-    ['--require', 'tsx/cjs', '-e', driver, directory, platform, binary, JSON.stringify(args)],
+    [
+      '--require', 'tsx/cjs', '-e', driver,
+      directory, platform, binary, JSON.stringify(args), pathKey, String(quotePath),
+    ],
     { cwd: project, encoding: 'utf8', timeout: 15_000 }
   );
   assert.equal(result.status, 0, result.stderr);
@@ -149,6 +167,29 @@ test('Windows native az.exe stays shell-free', async t => {
   assert.ok(invocation.file.endsWith('az.exe'));
   assert.equal(invocation.shell, false);
   assert.deepEqual(invocation.args, ['account', 'show']);
+});
+
+test('Windows Azure CLI reports a missing shim without spawning a process', async t => {
+  const result = await launch(t, 'win32', 'az', ['account', 'show'], false, false);
+
+  assert.match(result.error, /code ENOENT/);
+  assert.deepEqual(result.launches, []);
+});
+
+test('Windows Azure CLI resolves a quoted Path-only environment entry', async t => {
+  const result = await launch(
+    t,
+    'win32',
+    'az',
+    ['account', 'show'],
+    false,
+    true,
+    'Path',
+    true
+  );
+
+  assert.equal(result.stdout, 'fixture stdout');
+  assert.equal(result.launches[0].launcher, 'spawn');
 });
 
 test('native GitHub commands retain direct execFile on Windows', async t => {

@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
@@ -19,6 +20,49 @@ import {
 const batchMeta = /[()\][%!^"`<>&|;, *?]/g;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const runIdPattern = /^[a-zA-Z0-9_-]+$/;
+
+/**
+ * Resolves a Windows command from PATH without spawning an external lookup helper.
+ *
+ * @param binary Executable basename.
+ * @param env Environment containing PATH and PATHEXT.
+ * @returns First matching executable path, or undefined.
+ */
+function resolveWindowsExecutable(
+  binary: string,
+  env: NodeJS.ProcessEnv
+): string | undefined {
+  if (path.win32.isAbsolute(binary) || binary.includes('\\') || binary.includes('/')) {
+    return existsSync(binary) ? binary : undefined;
+  }
+  const environmentValue = (name: string) => {
+    const entry = Object.entries(env).find(
+      ([candidate]) => candidate.toLowerCase() === name.toLowerCase()
+    );
+    return entry?.[1];
+  };
+  const extensions = path.win32.extname(binary)
+    ? ['']
+    : (environmentValue('PATHEXT') ?? '.COM;.EXE;.BAT;.CMD')
+        .split(';')
+        .filter(Boolean);
+  const pathValue = environmentValue('PATH') ?? '';
+  const delimiter = process.platform === 'win32' ? ';' : path.delimiter;
+  for (const rawDirectory of pathValue.split(delimiter).filter(Boolean)) {
+    const trimmed = rawDirectory.trim();
+    const directory =
+      trimmed.length >= 2 &&
+      trimmed.startsWith('"') &&
+      trimmed.endsWith('"')
+        ? trimmed.slice(1, -1)
+        : trimmed;
+    for (const extension of extensions) {
+      const candidate = path.join(directory, `${binary}${extension}`);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
 
 function batchArgument(value: string): string {
   assert.doesNotMatch(
@@ -107,17 +151,22 @@ export const command: Command = (binary, args, input) =>
     if (process.platform === 'win32' && binary === 'az') {
       const deadline = Date.now() + 60_000;
       const system32 = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
-      const lookup = spawnSync(path.win32.join(system32, 'where.exe'), ['az'], {
-        env,
-        encoding: 'utf8',
-        timeout: 5000,
-        windowsHide: true,
-      });
-      if (lookup.error || lookup.status !== 0) {
+      let executable = resolveWindowsExecutable(binary, env);
+      if (!executable) {
+        const lookup = spawnSync(path.win32.join(system32, 'where.exe'), [binary], {
+          env,
+          encoding: 'utf8',
+          timeout: 5000,
+          windowsHide: true,
+        });
+        if (!lookup.error && lookup.status === 0) {
+          executable = lookup.stdout.trim().split(/\r?\n/)[0] || undefined;
+        }
+      }
+      if (!executable) {
         failure('ENOENT');
         return;
       }
-      const executable = lookup.stdout.trim().split(/\r?\n/)[0];
       const batch = /\.(cmd|bat)$/i.test(executable);
       assert.ok(
         batch || /\.(exe|com)$/i.test(executable),
