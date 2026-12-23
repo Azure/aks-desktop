@@ -15,6 +15,11 @@ export type ManagedNamespaceRequestOptions = AksClusterReadOptions & {
   cloudName?: string;
 };
 
+export type ManagedNamespaceCollectionRequestOptions = Omit<
+  ManagedNamespaceRequestOptions,
+  'namespaceName'
+>;
+
 /** Validates managed namespace target identifiers; omits subscription check when optional and undefined. */
 export function validateManagedNamespaceTarget(
   target: {
@@ -73,4 +78,12 @@ export async function managedNamespaceRequest(options: ManagedNamespaceRequestOp
     )}/managedNamespaces/${encodeURIComponent(namespaceName)}`,
     apiVersion: '2026-01-01',
   };
+}
+
+/** Validates a managed namespace collection target and resolves its ARM request. */
+export async function managedNamespaceCollectionRequest(
+  options: ManagedNamespaceCollectionRequestOptions
+) {
+  const request = await managedNamespaceRequest({ ...options, namespaceName: 'validation' });
+  return { ...request, url: request.url.replace(/\/validation$/, '') };
 }

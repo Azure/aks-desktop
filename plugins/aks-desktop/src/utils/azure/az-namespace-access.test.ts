@@ -2,8 +2,10 @@
 // Licensed under the Apache 2.0.
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import * as auth from './az-auth';
 import {
   checkNamespaceExists,
+  createNamespaceRoleAssignment,
   listNamespaceRoleAssignments,
   verifyNamespaceAccess,
 } from './az-namespace-access';
@@ -42,9 +44,14 @@ const options = {
 };
 const fetchMock = vi.fn<typeof fetch>();
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-const assignment = (scope: string, principal: string, principalType?: string) => ({
+const assignment = (
+  scope: string,
+  principal: string,
+  principalType?: string,
+  definition = definitionPath
+) => ({
   id: `${scope}/providers/Microsoft.Authorization/roleAssignments/${principal}`,
-  properties: { scope, principalId: principal, principalType, roleDefinitionId: definitionPath },
+  properties: { scope, principalId: principal, principalType, roleDefinitionId: definition },
 });
 const definitions = {
   value: [
@@ -91,6 +98,117 @@ test('forwards the selected tenant, cloud and cancellation signal to namespace s
   ).toMatchObject({
     exists: false,
     error: 'Wizard closed',
+  });
+});
+
+test.each([
+  [{ ...options, subscriptionId: undefined }, 'Subscription ID is required'],
+  [{ ...options }, 'Failed to resolve managed namespace'],
+])('fails closed when a namespace role grant cannot resolve %#', async (request, message) => {
+  if (request.subscriptionId) {
+    fetchMock.mockResolvedValueOnce(json({ error: { code: 'ResourceNotFound' } }, 404));
+  }
+
+  await expect(
+    createNamespaceRoleAssignment({
+      ...request,
+      assigneeObjectId: principalId,
+      role: 'Reader',
+    })
+  ).resolves.toMatchObject({ success: false, error: expect.stringContaining(message) });
+});
+
+test('returns an empty role-assignment serialization as success', async () => {
+  fetchMock
+    .mockResolvedValueOnce(json({ id: namespaceScope }))
+    .mockResolvedValueOnce(json(definitions))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+  await expect(
+    createNamespaceRoleAssignment({
+      ...options,
+      assigneeObjectId: principalId,
+      role: 'Reader',
+    })
+  ).resolves.toEqual({ success: true, stdout: '', stderr: '' });
+});
+
+test('returns the ARM role assignment body when Azure supplies it', async () => {
+  fetchMock
+    .mockResolvedValueOnce(json({ id: namespaceScope }))
+    .mockResolvedValueOnce(json(definitions))
+    .mockResolvedValueOnce(json({ id: 'assignment-id', properties: { principalId } }));
+
+  await expect(
+    createNamespaceRoleAssignment({
+      ...options,
+      assigneeObjectId: principalId,
+      role: 'Reader',
+    })
+  ).resolves.toMatchObject({ success: true, stdout: expect.stringContaining('assignment-id') });
+});
+
+test('rejects invalid and missing Arc subscription scopes before HTTP', async () => {
+  await expect(
+    listNamespaceRoleAssignments({
+      ...options,
+      isArcCluster: true,
+      subscriptionId: undefined as unknown as string,
+    })
+  ).resolves.toMatchObject({ success: false, assignments: [] });
+  await expect(
+    listNamespaceRoleAssignments({ ...options, subscriptionId: 'not-a-guid' })
+  ).resolves.toMatchObject({ success: false, assignments: [] });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('fails access verification when implicit account discovery is logged out', async () => {
+  vi.spyOn(auth, 'getLoginStatus').mockResolvedValue({
+    isLoggedIn: false,
+    error: 'Azure login required',
+  });
+
+  await expect(
+    verifyNamespaceAccess({
+      ...options,
+      subscriptionId: undefined as unknown as string,
+      credential: undefined,
+      endpoint: undefined,
+      assigneeObjectId: principalId,
+    })
+  ).resolves.toMatchObject({
+    success: false,
+    hasAccess: false,
+    error: expect.stringContaining('Azure login required'),
+  });
+});
+
+test('uses the default login message when implicit account discovery returns no error', async () => {
+  vi.spyOn(auth, 'getLoginStatus').mockResolvedValue({ isLoggedIn: false });
+
+  await expect(
+    verifyNamespaceAccess({
+      ...options,
+      subscriptionId: undefined as unknown as string,
+      credential: undefined,
+      endpoint: undefined,
+      assigneeObjectId: principalId,
+    })
+  ).resolves.toMatchObject({
+    success: false,
+    error: 'Azure login required',
+  });
+});
+
+test('classifies a direct 401 as requiring Azure login', async () => {
+  fetchMock.mockResolvedValueOnce(json({ error: { code: 'Unauthorized' } }, 401));
+
+  await expect(
+    verifyNamespaceAccess({ ...options, assigneeObjectId: principalId })
+  ).resolves.toMatchObject({
+    success: false,
+    hasAccess: false,
+    error: 'Azure login required',
   });
 });
 
@@ -197,6 +315,58 @@ test('reports later ARM page failure instead of returning partial assignments', 
   });
 });
 
+test('handles sparse role-assignment rows without synthesizing metadata', async () => {
+  fetchMock
+    .mockResolvedValueOnce(json({ id: namespaceScope }))
+    .mockResolvedValueOnce(json({ value: [{ properties: { scope: namespaceScope } }] }));
+
+  await expect(listNamespaceRoleAssignments(options)).resolves.toMatchObject({
+    success: true,
+    assignments: [
+      {
+        principalName: null,
+        principalType: null,
+        roleDefinitionName: '',
+        scope: namespaceScope,
+      },
+    ],
+  });
+});
+
+test('uses Graph display names and ignores unusable principal records', async () => {
+  fetchMock
+    .mockResolvedValueOnce(json({ id: namespaceScope }))
+    .mockResolvedValueOnce(json({ value: [assignment(namespaceScope, principalId)] }))
+    .mockResolvedValueOnce(json(definitions))
+    .mockResolvedValueOnce(
+      json({
+        value: [
+          { id: principalId, displayName: 'Alice' },
+          { id: 'not-a-guid', displayName: 'Ignored' },
+          { id: deletedId },
+        ],
+      })
+    );
+
+  await expect(listNamespaceRoleAssignments({ ...options, graph })).resolves.toMatchObject({
+    success: true,
+    assignments: [{ principalName: 'Alice' }],
+  });
+});
+
+test('returns an empty principal list when Graph returns a malformed collection', async () => {
+  fetchMock
+    .mockResolvedValueOnce(json({ id: namespaceScope }))
+    .mockResolvedValueOnce(json({ value: [assignment(namespaceScope, principalId)] }))
+    .mockResolvedValueOnce(json(definitions))
+    .mockResolvedValueOnce(json({ value: 'invalid' }));
+
+  await expect(listNamespaceRoleAssignments({ ...options, graph })).resolves.toMatchObject({
+    success: true,
+    assignments: [{ principalName: null }],
+  });
+});
+
 test.each([true, false])(
   'verifies access only for a matching direct grant (present: %s)',
   async present => {
@@ -220,6 +390,61 @@ test.each([true, false])(
     expect(fetchMock).toHaveBeenCalledTimes(present ? 3 : 2);
   }
 );
+
+test.each([
+  {
+    roleNames: ['Reader', 'Azure Kubernetes Service Namespace User'],
+    expectedRoles: ['Reader', 'Azure Kubernetes Service Namespace User'],
+    hasAccess: true,
+  },
+  {
+    roleNames: ['Reader'],
+    expectedRoles: ['Reader', 'Azure Kubernetes Service Namespace User'],
+    hasAccess: false,
+  },
+  {
+    roleNames: [
+      'Reader',
+      'Azure Kubernetes Service Namespace User',
+      'Azure Kubernetes Service Namespace Contributor',
+    ],
+    expectedRoles: ['Reader', 'Azure Kubernetes Service Namespace User'],
+    hasAccess: false,
+  },
+])('verifies exact grants and rejects forbidden privilege: %#', async testCase => {
+  const roleRows = testCase.roleNames.map((name, index) => {
+    const roleId = `00000000-0000-0000-0000-${String(index + 1).padStart(12, '0')}`;
+    return assignment(
+      namespaceScope,
+      principalId,
+      'User',
+      `/providers/Microsoft.Authorization/roleDefinitions/${roleId}`
+    );
+  });
+  fetchMock
+    .mockResolvedValueOnce(json({ id: namespaceScope }))
+    .mockResolvedValueOnce(json({ value: roleRows }))
+    .mockResolvedValueOnce(
+      json({
+        value: roleRows.map((row, index) => ({
+          id: row.properties.roleDefinitionId,
+          properties: { roleName: testCase.roleNames[index] },
+        })),
+      })
+    );
+
+  await expect(
+    verifyNamespaceAccess({
+      ...options,
+      assigneeObjectId: principalId,
+      expectedRoles: testCase.expectedRoles,
+      forbiddenRoles: ['Azure Kubernetes Service Namespace Contributor'],
+    })
+  ).resolves.toMatchObject({
+    success: true,
+    hasAccess: testCase.hasAccess,
+  });
+});
 
 test('retains the assignment when the role definition cannot be read', async () => {
   fetchMock

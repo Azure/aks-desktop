@@ -7,27 +7,43 @@ import { createNamespaceRoleAssignment, verifyNamespaceAccess } from './az-names
 const AKS_NAMESPACE_USER_ROLE = 'Azure Kubernetes Service Namespace User';
 const AKS_NAMESPACE_CONTRIBUTOR_ROLE = 'Azure Kubernetes Service Namespace Contributor';
 
+/** Per-submission inputs for managed namespace role grants and final verification. */
 export interface AssignRolesOptions {
+  /** AKS managed cluster containing the namespace. */
   clusterName: string;
+  /** Resource group containing the managed cluster. */
   resourceGroup: string;
+  /** Kubernetes namespace resource to update. */
   namespaceName: string;
+  /** Subscription GUID containing the managed namespace. */
   subscriptionId: string;
+  /** Entra assignments resolved before this batch begins. */
   assignments: UserAssignment[];
+  /** Cancels subsequent grants when the selected tenant or submission changes. */
+  signal?: AbortSignal;
+  /** Receives localized, incremental user-facing progress messages. */
   onProgress?: (message: string) => void;
   /** Translation function for user-facing messages. Falls back to identity if not provided. */
   t?: (key: string, options?: Record<string, any>) => string;
 }
 
+/** Aggregate outcome for a potentially partial multi-user grant batch. */
 export interface AssignRolesResult {
+  /** Whether every resolved assignee completed and verified successfully. */
   success: boolean;
+  /** User-facing success messages, one per completed assignee. */
   results: string[];
+  /** User-facing failures retained after continuing other assignees. */
   errors: string[];
 }
 
 /**
  * Assigns Azure RBAC roles to users on a managed namespace.
- * For each user, assigns the selected role plus two default namespace roles.
+ * For each user, assigns the selected role plus the namespace connectivity role.
  * Verifies access after assignment.
+ *
+ * @param options - Namespace scope, resolved assignees, cancellation, and UI reporting.
+ * @returns Per-user aggregate outcomes; partial grants are reported and never rolled back.
  */
 export async function assignRolesToNamespace(
   options: AssignRolesOptions
@@ -45,6 +61,7 @@ export async function assignRolesToNamespace(
     });
 
   const validAssignments = assignments.filter(a => a.objectId.trim() !== '');
+  options.signal?.throwIfAborted();
 
   if (validAssignments.length === 0) {
     onProgress?.(translate('No user assignments to process') + '...');
@@ -61,12 +78,13 @@ export async function assignRolesToNamespace(
   const assignmentErrors: string[] = [];
 
   for (const assignment of validAssignments) {
+    options.signal?.throwIfAborted();
     const assigneeObjectId = assignment.objectId.trim();
     try {
       onProgress?.(translate('Adding user {{objectId}}', { objectId: assigneeObjectId }) + '...');
       const azureRole = mapUIRoleToAzureRole(assignment.role);
 
-      const rolesToAssign = [azureRole, AKS_NAMESPACE_USER_ROLE, AKS_NAMESPACE_CONTRIBUTOR_ROLE];
+      const rolesToAssign = [azureRole, AKS_NAMESPACE_USER_ROLE];
 
       const roleResults: Array<{
         role: string;
@@ -76,6 +94,7 @@ export async function assignRolesToNamespace(
       }> = [];
 
       for (const role of rolesToAssign) {
+        options.signal?.throwIfAborted();
         onProgress?.(
           translate('Assigning {{role}} to {{objectId}}', { role, objectId: assigneeObjectId }) +
             '...'
@@ -88,6 +107,7 @@ export async function assignRolesToNamespace(
           assigneeObjectId,
           role,
           subscriptionId,
+          signal: options.signal,
         });
 
         if (!roleResult.success) {
@@ -123,13 +143,18 @@ export async function assignRolesToNamespace(
       onProgress?.(
         translate('Verifying access for user {{objectId}}', { objectId: assigneeObjectId }) + '...'
       );
+      options.signal?.throwIfAborted();
       const verifyResult = await verifyNamespaceAccess({
         clusterName,
         resourceGroup,
         namespaceName,
         assigneeObjectId,
         subscriptionId,
+        expectedRoles: rolesToAssign,
+        forbiddenRoles: [AKS_NAMESPACE_CONTRIBUTOR_ROLE],
+        signal: options.signal,
       });
+      options.signal?.throwIfAborted();
 
       if (!verifyResult.success) {
         assignmentErrors.push(
@@ -150,6 +175,7 @@ export async function assignRolesToNamespace(
         );
       }
     } catch (userError) {
+      options.signal?.throwIfAborted();
       assignmentErrors.push(
         translate('Error processing user {{objectId}}: {{message}}', {
           objectId: assigneeObjectId,

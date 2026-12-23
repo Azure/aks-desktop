@@ -1,9 +1,10 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 import type { NamespaceTrafficPolicy } from '../kubernetes/namespaceManifest';
-import { debugLog, getErrorMessage, isAzError, needsRelogin, runCommandAsync } from './az-cli-core';
+import { getErrorMessage } from './az-cli-core';
 import {
   ARM_ENDPOINT,
+  azListAll,
   type AzRequestOptions,
   azRequestRaw,
   type AzResponse,
@@ -17,6 +18,8 @@ import {
   type ManagedNamespaceDeleteOptions,
 } from './az-managed-namespace-delete';
 import {
+  managedNamespaceCollectionRequest,
+  type ManagedNamespaceCollectionRequestOptions,
   managedNamespaceRequest,
   type ManagedNamespaceRequestOptions,
 } from './az-managed-namespace-request';
@@ -30,59 +33,17 @@ import {
   updateManagedNamespaceResource,
 } from './az-managed-namespace-update';
 
-export async function getManagedNamespaces(options: {
-  clusterName: string;
-  resourceGroup: string;
-  subscriptionId: string;
-}): Promise<string[]> {
-  const { clusterName, resourceGroup, subscriptionId } = options;
-
-  const args = [
-    'aks',
-    'namespace',
-    'list',
-    '--cluster-name',
-    clusterName,
-    '--resource-group',
-    resourceGroup,
-  ];
-
-  // Add subscription if provided
-  if (subscriptionId) {
-    args.push('--subscription', subscriptionId);
-  }
-
-  args.push('--output', 'json');
-
-  debugLog('Getting managed namespaces:', 'az', args.join(' '));
-
-  const { stdout, stderr } = await runCommandAsync('az', args);
-
-  if (stderr && needsRelogin(stderr)) {
-    throw new Error('Authentication required. Please log in to Azure CLI: az login');
-  }
-
-  if (stderr && isAzError(stderr)) {
-    throw new Error(`Failed to get managed namespaces: ${stderr}`);
-  }
-
-  try {
-    const result = JSON.parse(stdout || '[]');
-
-    // Extract namespace names from the response
-    if (Array.isArray(result)) {
-      return result.map((ns: any) => ns.name || ns).filter(Boolean);
-    }
-
-    // If it's an object with a namespaces property
-    if (result.namespaces && Array.isArray(result.namespaces)) {
-      return result.namespaces.map((ns: any) => ns.name || ns).filter(Boolean);
-    }
-
-    return [];
-  } catch (error) {
-    throw new Error(`Failed to parse managed namespaces response: ${error}`);
-  }
+export async function getManagedNamespaces(
+  options: ManagedNamespaceCollectionRequestOptions
+): Promise<string[]> {
+  const request = await managedNamespaceCollectionRequest(options);
+  const namespaces = await azListAll<{ name?: string }>({
+    ...request,
+    requireValueArray: true,
+  });
+  return namespaces.flatMap(namespace =>
+    typeof namespace.name === 'string' && namespace.name ? [namespace.name] : []
+  );
 }
 
 /**

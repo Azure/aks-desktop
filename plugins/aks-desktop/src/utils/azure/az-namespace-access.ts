@@ -118,7 +118,15 @@ async function resolveNamespaceScope(options: NamespaceOptions, isArcCluster = f
 function failureMessage(label: string, error: unknown): string {
   debugLog(label, error);
   const message = getErrorMessage(error);
-  if (needsRelogin(message) || (error instanceof AzureRequestError && error.status === 401)) {
+  const status =
+    error && typeof error === 'object' && 'status' in error
+      ? (error as { status?: unknown }).status
+      : undefined;
+  if (
+    needsRelogin(message) ||
+    status === 401 ||
+    /\bHTTP 401\b|\bUnauthorized\b|\bInvalidAuthenticationToken\b/i.test(message)
+  ) {
     return 'Azure login required';
   }
   return `${label}: ${message}`;
@@ -126,7 +134,13 @@ function failureMessage(label: string, error: unknown): string {
 
 /** Checks whether the Entra object has a direct role assignment on the managed namespace. */
 export async function verifyNamespaceAccess(
-  options: NamespaceOptions & { assigneeObjectId: string }
+  options: NamespaceOptions & {
+    assigneeObjectId: string;
+    /** Exact direct role names required for the grant to be accepted. */
+    expectedRoles?: string[];
+    /** Direct role names whose presence makes the verification fail closed. */
+    forbiddenRoles?: string[];
+  }
 ): Promise<{
   success: boolean;
   hasAccess: boolean;
@@ -146,9 +160,21 @@ export async function verifyNamespaceAccess(
       roleDefinitionName,
       scope: assignment.properties?.scope,
     }));
+    const roleNames = new Set(
+      assignments
+        .map(assignment => assignment.roleDefinitionName.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const expectedRoles = options.expectedRoles?.map(role => role.trim().toLowerCase()) ?? [];
+    const forbiddenRoles = options.forbiddenRoles?.map(role => role.trim().toLowerCase()) ?? [];
+    const hasExpectedRoles = expectedRoles.every(role => roleNames.has(role));
+    const hasForbiddenRole = forbiddenRoles.some(role => roleNames.has(role));
     return {
       success: true,
-      hasAccess: assignments.length > 0,
+      hasAccess:
+        expectedRoles.length > 0
+          ? hasExpectedRoles && !hasForbiddenRole
+          : assignments.length > 0 && !hasForbiddenRole,
       stdout: JSON.stringify(assignments),
       stderr: '',
     };
