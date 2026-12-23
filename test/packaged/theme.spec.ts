@@ -329,6 +329,55 @@ test('restores Headlamp branding on disable/reload and AKS branding on re-enable
   await expectTheme('Azure Theme', 'rgb(0, 22, 101)');
 });
 
+test("exposes the AKS marker while the proxy capability remains protected", async () => {
+  const marker = await page.evaluate(() => {
+    const desktopApi = (
+      window as typeof window & {
+        desktopApi: {
+          registerAKSCluster: () => unknown;
+        };
+      }
+    ).desktopApi;
+    return {
+      markerType: typeof desktopApi.registerAKSCluster,
+      markerValueIsUndefined: desktopApi.registerAKSCluster() === undefined,
+    };
+  });
+  expect(marker).toEqual({
+    markerType: "function",
+    markerValueIsUndefined: true,
+  });
+
+  const rejectedProxy = await page.evaluate(async () => {
+    const desktopApi = (
+      window as typeof window & {
+        desktopApi: {
+          startClusterProxy: (
+            target: {
+              cluster: string;
+              subscriptionId: string;
+              resourceGroup: string;
+            },
+            capabilitySecret: string,
+          ) => Promise<{ success: boolean; error?: string }>;
+        };
+      }
+    ).desktopApi;
+    return desktopApi.startClusterProxy(
+      {
+        cluster: "security-e2e",
+        subscriptionId: "subscription",
+        resourceGroup: "resource-group",
+      },
+      "invalid-capability",
+    );
+  });
+  expect(rejectedProxy).toEqual({
+    success: false,
+    error: "Cluster proxy capability is invalid.",
+  });
+});
+
 test('preserves an explicit user theme across disable, re-enable and app restart', async () => {
   await expectBranding(true);
   await navigate('/settings/general');
