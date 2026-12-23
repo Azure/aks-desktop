@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AKS Desktop
+Date: Wed, 16 Dec 2026 19:00:00 +0000
+Subject: [PATCH] app: Stop using disabled plugin themes after load
+
+---
+ frontend/src/components/App/themeSlice.ts | 20 ++++----
+ 1 file changed, 5 insertions(+), 15 deletions(-)
+
+diff --git a/frontend/src/components/App/themeSlice.ts b/frontend/src/components/App/themeSlice.ts
+index 2baad6495..3a2ed19f8 100644
+--- a/frontend/src/components/App/themeSlice.ts
++++ b/frontend/src/components/App/themeSlice.ts
+@@ -18,6 +18,7 @@ import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+ import { useSelector } from 'react-redux';
+ import { AppTheme } from '../../lib/AppTheme';
+ import {
++  AUTOMATIC_THEME_PREFERENCE_KEY,
+   clearSystemTheme,
+   getThemeName,
+   getUserSelectedThemeName,
+@@ -133,7 +134,9 @@ const themeSlice = createSlice({
+     /** Checks if the selected theme name doesn't exist anymore and sets a fallback */
+     ensureValidThemeName(state) {
+       const existingTheme = state.appThemes.find(it => it.name === state.name);
+-      if (!existingTheme) {
++      const automaticTheme = localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY);
++      const automaticThemeExists = state.appThemes.some(it => it.name === automaticTheme);
++      if (!existingTheme || (automaticTheme && !automaticThemeExists)) {
+         // Remove cached theme name so that getThemeName returns theme that
+         // preferred by OS and not the cached name
+         setAppTheme('');
+@@ -194,24 +197,10 @@ export const useCurrentAppTheme = () => {
+   }
+   const allThemes = useAppThemes();
+ 
+-  let currentTheme = allThemes.find(it => it.name === themeName);
++  const currentTheme = allThemes.find(it => it.name === themeName);
+ 
+   if (currentTheme) {
+     localStorage.setItem(currentThemeCacheKey, JSON.stringify(currentTheme));
+-  } else {
+-    // Try to load cached theme
+-    const cachedThemeRaw = localStorage.getItem(currentThemeCacheKey);
+-    if (cachedThemeRaw) {
+-      try {
+-        const cachedTheme = JSON.parse(cachedThemeRaw) as AppTheme | undefined;
+-
+-        if (cachedTheme && cachedTheme?.name === themeName) {
+-          currentTheme = cachedTheme;
+-        }
+-      } catch (e) {
+-        console.debug('Failed to parse cached theme from localStorage:', e);
+-      }
+-    }
+   }
+ 
+   return currentTheme ?? defaultAppThemes[0];

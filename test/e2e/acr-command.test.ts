@@ -73,8 +73,14 @@ cp.spawn = (file, argv, options) => {
 };
 cp.spawnSync = (file, argv, options) => {
   if (file.endsWith('where.exe')) {
-    const executable = fs.existsSync(path.join(directory, 'az.exe')) ? 'az.exe' : 'az.cmd';
-    return { status: 0, stdout: path.join(directory, executable) + '\r\n' };
+    const candidates = [
+      path.join(directory, 'az.exe'),
+      path.join(directory, 'az.cmd'),
+    ];
+    const executable = candidates.find(candidate => fs.existsSync(candidate));
+    return executable
+      ? { status: 0, stdout: executable + '\r\n' }
+      : { status: 1, stdout: '' };
   }
   launches.push({ launcher: 'spawnSync', file, args: argv, timeout: options.timeout });
   return { status: mode === '--offline-cleanup-error' ? 1 : 0 };
@@ -92,11 +98,14 @@ async function launch(
   platform: string,
   binary: string,
   args: string[],
-  nativeAz = false
+  nativeAz = false,
+  createAz = true
 ) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'aksd-acr-command-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  await fs.writeFile(path.join(directory, nativeAz ? 'az.exe' : 'az.cmd'), '@echo off\r\n');
+  if (createAz) {
+    await fs.writeFile(path.join(directory, nativeAz ? 'az.exe' : 'az.cmd'), '@echo off\r\n');
+  }
   await fs.writeFile(path.join(directory, 'gh.exe'), 'fixture');
   const result = spawnSync(
     process.execPath,
@@ -149,6 +158,13 @@ test('Windows native az.exe stays shell-free', async t => {
   assert.ok(invocation.file.endsWith('az.exe'));
   assert.equal(invocation.shell, false);
   assert.deepEqual(invocation.args, ['account', 'show']);
+});
+
+test('Windows Azure CLI reports a missing shim without spawning a process', async t => {
+  const result = await launch(t, 'win32', 'az', ['account', 'show'], false, false);
+
+  assert.match(result.error, /code ENOENT/);
+  assert.deepEqual(result.launches, []);
 });
 
 test('native GitHub commands retain direct execFile on Windows', async t => {

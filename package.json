@@ -164,7 +164,7 @@
     }
   },
   "headlampSource": {
-    "revision": "7ce01fceac891f6dba09420cb102ad6ba7ecc519"
+    "revision": "fe28ef0da8e58a89d9f91e9b9389ad13c1e532f2"
   },
   "headlamp": {
     "commandEnvironment": "external-tools/aks-tool-environment.cjs",
@@ -998,8 +998,8 @@
     "typescript": "^6.0.3"
   },
   "headlampPatch": {
-    "path": "patches/headlamp-source@0.0.0-main.7ce01fce.patch",
-    "integrity": "sha512-uDwoUPrcRNjaY2uh82wNnYjFBZ1svMZxVCNPZjpbaFSpvd6LzLEygz9bjgqQVmCB3MsXD9PS0aF5vMmmhlBDGg=="
+    "path": "patches/headlamp-source@0.0.0-main.fe28ef0d.patch",
+    "integrity": "sha512-OPzpOlQD5QtddK4tQxoMe/iJXcn2D63EPz7oGowQvcJHyXeTyJxT8asl7FFH+cmPbgjqKDmbqmN8569wJnB5TA=="
   },
   "lint-staged": {
     "plugins/aks-desktop/**/*.{js,jsx,ts,tsx}": [

@@ -10,11 +10,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import * as https from 'https';
-import * as http from 'http';
 import { execFileSync, execSync } from 'child_process';
 import { createHash } from 'crypto';
-import { createWriteStream, createReadStream } from 'fs';
+import { createReadStream } from 'fs';
 import {
   canInvokePackagedRuntime,
   invalidInstalledAzureCliExtensions,
@@ -23,6 +21,7 @@ import {
   normalizedRequirementLines,
   unexpectedInstalledWheelFiles,
 } from './azure-cli-verification';
+import { downloadFile } from './download-retry';
 import {
   generateUnixAzWrapperScript,
   generateUnixPythonWrapperScript,
@@ -206,55 +205,6 @@ if (
 }
 fs.rmSync(TARGET_DIR, { recursive: true, force: true });
 fs.mkdirSync(TARGET_DIR, { recursive: true });
-
-/**
- * Download a file from a URL
- */
-async function downloadFile(url: string, outputPath: string): Promise<void> {
-  console.log(`Downloading from ${url}...`);
-
-  return new Promise((resolve, reject) => {
-    const client = url.startsWith('https') ? https : http;
-    const file = createWriteStream(outputPath);
-
-    const request = client.get(url, (response) => {
-      // Handle redirects
-      if (response.statusCode === 301 || response.statusCode === 302) {
-        const redirectUrl = response.headers.location;
-        if (!redirectUrl) {
-          reject(new Error('Redirect without location header'));
-          return;
-        }
-        file.close();
-        fs.unlinkSync(outputPath);
-        downloadFile(redirectUrl, outputPath).then(resolve).catch(reject);
-        return;
-      }
-
-      if (response.statusCode !== 200) {
-        reject(new Error(`Failed to download: HTTP ${response.statusCode}`));
-        return;
-      }
-
-      response.pipe(file);
-
-      file.on('finish', () => {
-        file.close();
-        resolve();
-      });
-    });
-
-    request.on('error', (err) => {
-      fs.unlinkSync(outputPath);
-      reject(err);
-    });
-
-    file.on('error', (err) => {
-      fs.unlinkSync(outputPath);
-      reject(err);
-    });
-  });
-}
 
 /**
  * Calculate SHA256 checksum of a file

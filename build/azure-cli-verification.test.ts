@@ -2,10 +2,14 @@
 // Licensed under the Apache 2.0.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
+import { createServer } from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, test } from "node:test";
 
 import {
@@ -21,6 +25,15 @@ import {
   readRequiredAzureCliExtensions,
   unexpectedInstalledWheelFiles,
 } from "./azure-cli-verification";
+import {
+  downloadFile,
+  HttpDownloadError,
+  isTransientDownloadError,
+  withDownloadRetry,
+} from "./download-retry";
+
+const nodeHttps = require("node:https") as typeof import("node:https");
+const nodeFs = require("node:fs") as typeof import("node:fs");
 
 const tempDirs: string[] = [];
 
@@ -37,6 +50,17 @@ function createRoot(packageJson: string): string {
   tempDirs.push(rootDir);
   fs.writeFileSync(path.join(rootDir, "package.json"), packageJson);
   return rootDir;
+}
+
+/** Resolves the POSIX shell needed to execute the NSIS retry helper. */
+function posixShell(): string {
+  const candidates = [
+    "/bin/sh",
+    path.join(process.env.ProgramFiles ?? String.raw`C:\Program Files`, "Git", "bin", "sh.exe")
+  ];
+  const shell = candidates.find((candidate) => fs.existsSync(candidate));
+  assert.ok(shell, "A POSIX shell is required for the NSIS retry integration test.");
+  return shell;
 }
 
 test("fails required extension verification when Azure CLI invocation times out", () => {
@@ -275,6 +299,431 @@ test("authenticates locked wheelhouses before cache reuse", () => {
   );
   assert.match(installer, /windowsExtensionInstallArguments/);
   assert.doesNotMatch(installer, /'extension', 'add', '-n'/);
+});
+
+test("retries transient download failures with bounded backoff", async () => {
+  const delays: number[] = [];
+  let attempts = 0;
+  const result = await withDownloadRetry(
+    async () => {
+      attempts++;
+      if (attempts === 1) throw new HttpDownloadError("gateway timeout", 504);
+      if (attempts === 2) throw new Error("connection reset");
+      return "downloaded";
+    },
+    {
+      delay: async (milliseconds) => {
+        delays.push(milliseconds);
+      },
+    }
+  );
+
+  assert.equal(result, "downloaded");
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [5_000, 10_000]);
+});
+
+test("does not retry permanent download failures", async () => {
+  let attempts = 0;
+  await assert.rejects(
+    withDownloadRetry(async () => {
+      attempts++;
+      throw new HttpDownloadError("not found", 404);
+    }),
+    /not found/
+  );
+  assert.equal(attempts, 1);
+});
+
+test("validates retry bounds and transient status classification", async () => {
+  for (const attempts of [0, -1, 1.5]) {
+    await assert.rejects(
+      withDownloadRetry(async () => undefined, { attempts }),
+      /positive integer/
+    );
+  }
+  for (const status of [408, 429, 500, 503]) {
+    assert.equal(
+      isTransientDownloadError(new HttpDownloadError("transient", status)),
+      true
+    );
+  }
+  assert.equal(
+    isTransientDownloadError(new HttpDownloadError("permanent", 404)),
+    false
+  );
+  assert.equal(
+    isTransientDownloadError(new HttpDownloadError("missing status")),
+    false
+  );
+  assert.equal(isTransientDownloadError(new Error("connection reset")), true);
+});
+
+test("rejects invalid, stalled, permanent, and unsupported downloads", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-download-errors-"));
+  tempDirs.push(tempDir);
+  const outputPath = path.join(tempDir, "artifact.bin");
+  await assert.rejects(
+    downloadFile("http://127.0.0.1/artifact", outputPath, { timeoutMs: 0 }),
+    /positive integer/
+  );
+  await assert.rejects(
+    downloadFile("file:///artifact", outputPath, { attempts: 1 }),
+    /Unsupported download protocol/
+  );
+
+  const server = createServer((request, response) => {
+    if (request.url === "/stalled") return;
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    await assert.rejects(
+      downloadFile(`http://127.0.0.1:${address.port}/missing`, outputPath, {
+        attempts: 1
+      }),
+      /HTTP 404/
+    );
+    await assert.rejects(
+      downloadFile(`http://127.0.0.1:${address.port}/stalled`, outputPath, {
+        attempts: 1,
+        timeoutMs: 20
+      }),
+      /timed out/
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+  assert.equal(fs.existsSync(outputPath), false);
+});
+
+test("rejects a redirect loop without retrying it as a permanent error", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-redirect-limit-"));
+  tempDirs.push(tempDir);
+  let requests = 0;
+  const server = createServer((_request, response) => {
+    requests++;
+    response.writeHead(302, { location: "/loop" });
+    response.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    await assert.rejects(
+      downloadFile(
+        `http://127.0.0.1:${address.port}/loop`,
+        path.join(tempDir, "artifact"),
+        { attempts: 1 }
+      ),
+      /redirect limit/
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+  assert.equal(requests, 11);
+});
+
+test("rejects redirects without locations", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-bad-redirect-"));
+  tempDirs.push(tempDir);
+  const server = createServer((_request, response) => {
+    response.writeHead(302);
+    response.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    await assert.rejects(
+      downloadFile(
+        `http://127.0.0.1:${address.port}/redirect`,
+        path.join(tempDir, "artifact"),
+        { attempts: 1 }
+      ),
+      /HTTP 302/
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+});
+
+test("rejects malformed redirect locations without an uncaught error", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-bad-url-"));
+  tempDirs.push(tempDir);
+  const server = createServer((_request, response) => {
+    response.writeHead(302, { location: "http://[" });
+    response.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    await assert.rejects(
+      downloadFile(
+        `http://127.0.0.1:${address.port}/redirect`,
+        path.join(tempDir, "artifact"),
+        { attempts: 1 }
+      ),
+      /redirect URL is invalid/
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+});
+
+test("downloads HTTPS responses through the secure transport", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-https-download-"));
+  tempDirs.push(tempDir);
+  const request = Object.assign(new EventEmitter(), {
+    setTimeout() {
+      return request;
+    },
+    destroy() {
+      return request;
+    }
+  });
+  const response = Object.assign(new PassThrough(), {
+    statusCode: 200,
+    headers: {}
+  });
+  const get = t.mock.method(nodeHttps, "get", (_url, callback) => {
+    queueMicrotask(() => {
+      callback(response);
+      response.end("secure download");
+    });
+    return request;
+  });
+  const log = t.mock.method(console, "log", () => undefined);
+  const outputPath = path.join(tempDir, "artifact.bin");
+
+  await downloadFile(
+    "https://user:secret@example.test/artifact?token=secret",
+    outputPath,
+    { attempts: 1 }
+  );
+
+  assert.equal(get.mock.callCount(), 1);
+  assert.equal(fs.readFileSync(outputPath, "utf8"), "secure download");
+  const message = String(log.mock.calls[0]?.arguments[0]);
+  assert.equal(message, "Downloading from https://example.test/artifact...");
+});
+
+test("coalesces repeated stream failures while cleaning partial output", async (t) => {
+  const tempDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "aks-repeated-download-error-")
+  );
+  tempDirs.push(tempDir);
+  const request = Object.assign(new EventEmitter(), {
+    setTimeout() {
+      return request;
+    },
+    destroy() {
+      return request;
+    }
+  });
+  const response = Object.assign(new PassThrough(), {
+    statusCode: 200,
+    headers: {}
+  });
+  t.mock.method(nodeHttps, "get", (_url, callback) => {
+    queueMicrotask(() => {
+      callback(response);
+      request.emit("error", new Error("first stream failure"));
+      request.emit("error", new Error("second stream failure"));
+    });
+    return request;
+  });
+  const outputPath = path.join(tempDir, "partial.bin");
+
+  await assert.rejects(
+    downloadFile("https://example.test/partial", outputPath, { attempts: 1 }),
+    /first stream failure/
+  );
+  assert.equal(fs.existsSync(outputPath), false);
+});
+
+test("closes HTTP transfers after destination stream errors", async (t) => {
+  const tempDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "aks-destination-error-")
+  );
+  tempDirs.push(tempDir);
+  let requestDestroyed = false;
+  const request = Object.assign(new EventEmitter(), {
+    setTimeout() {
+      return request;
+    },
+    destroy() {
+      requestDestroyed = true;
+      return request;
+    }
+  });
+  const response = Object.assign(new PassThrough(), {
+    statusCode: 200,
+    headers: {}
+  });
+  const destination = new PassThrough();
+  t.mock.method(nodeFs, "createWriteStream", () => destination);
+  t.mock.method(nodeHttps, "get", (_url, callback) => {
+    queueMicrotask(() => {
+      callback(response);
+      destination.emit("error", new Error("disk full"));
+    });
+    return request;
+  });
+  const outputPath = path.join(tempDir, "artifact.bin");
+
+  await assert.rejects(
+    downloadFile("https://example.test/artifact", outputPath, {
+      attempts: 1
+    }),
+    /disk full/
+  );
+  assert.equal(requestDestroyed, true);
+  assert.equal(response.destroyed, true);
+  assert.equal(destination.destroyed, true);
+});
+
+test("downloads redirected content through real transient HTTP retries", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-live-download-"));
+  tempDirs.push(tempDir);
+  let redirects = 0;
+  let closedRedirects = 0;
+  let artifactRequests = 0;
+  let outputPath = "";
+  let partialWasCleaned = false;
+  const server = createServer((request, response) => {
+    if (request.url === "/redirect") {
+      redirects++;
+      response.on("close", () => closedRedirects++);
+      response.writeHead(302, { location: "/artifact" });
+      response.write("redirect body that must be destroyed");
+      return;
+    }
+    if (request.url === "/artifact") {
+      artifactRequests++;
+      if (artifactRequests === 1) {
+        response.writeHead(200);
+        response.write("partial");
+        response.on("error", () => undefined);
+        response.destroy(new Error("simulated connection reset"));
+        return;
+      }
+      partialWasCleaned = !fs.existsSync(outputPath);
+      response.writeHead(200, { "content-type": "application/octet-stream" });
+      response.end("live download");
+      return;
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  outputPath = path.join(tempDir, "artifact.bin");
+  const delays: number[] = [];
+  const warnings = t.mock.method(console, "warn", () => undefined);
+  try {
+    await downloadFile(`http://127.0.0.1:${address.port}/redirect`, outputPath, {
+      delay: async (milliseconds) => {
+        delays.push(milliseconds);
+      }
+    });
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+
+  assert.equal(redirects, 2);
+  assert.equal(closedRedirects, 2);
+  assert.equal(artifactRequests, 2);
+  assert.deepEqual(delays, [5_000]);
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.equal(partialWasCleaned, true);
+  assert.equal(fs.readFileSync(outputPath, "utf8"), "live download");
+});
+
+test("NSIS stub verification executes pinned image pull retries", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-live-nsis-retry-"));
+  tempDirs.push(tempDir);
+  const attemptsFile = path.join(tempDir, "attempts.txt");
+  const sleepsFile = path.join(tempDir, "sleeps.txt");
+  const binDir = path.join(tempDir, "bin");
+  fs.mkdirSync(binDir);
+  const docker = path.join(binDir, "docker");
+  const sleep = path.join(binDir, "sleep");
+  fs.writeFileSync(
+    docker,
+    `#!/bin/sh
+attempt=0
+if [ -f "$ATTEMPTS_FILE" ]; then attempt=$(cat "$ATTEMPTS_FILE"); fi
+attempt=$((attempt + 1))
+printf "%s" "$attempt" > "$ATTEMPTS_FILE"
+succeed_on=\${DOCKER_SUCCEEDS_ON:-3}
+if [ "$succeed_on" -eq 0 ] || [ "$attempt" -lt "$succeed_on" ]; then exit 1; fi
+exit 0
+`
+  );
+  fs.writeFileSync(
+    sleep,
+    `#!/bin/sh
+printf "%s\\n" "$1" >> "$SLEEPS_FILE"
+`
+  );
+  if (process.platform !== "win32") {
+    fs.chmodSync(docker, 0o755);
+    fs.chmodSync(sleep, 0o755);
+  }
+  const helper = path.join(__dirname, "nsis-aslr", "retry-docker-pull.sh").replaceAll("\\", "/");
+  const result = spawnSync(posixShell(), [helper, "pinned-image"], {
+    cwd: tempDir,
+    env: {
+      ...process.env,
+      DOCKER_COMMAND: "./bin/docker",
+      SLEEP_COMMAND: "./bin/sleep",
+      ATTEMPTS_FILE: attemptsFile,
+      SLEEPS_FILE: sleepsFile
+    },
+    encoding: "utf8"
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(attemptsFile, "utf8"), "3");
+  assert.equal(fs.readFileSync(sleepsFile, "utf8"), "5\n20\n");
+
+  const failedAttemptsFile = path.join(tempDir, "failed-attempts.txt");
+  const failedSleepsFile = path.join(tempDir, "failed-sleeps.txt");
+  const failure = spawnSync(posixShell(), [helper, "pinned-image"], {
+    cwd: tempDir,
+    env: {
+      ...process.env,
+      DOCKER_COMMAND: "./bin/docker",
+      DOCKER_SUCCEEDS_ON: "0",
+      SLEEP_COMMAND: "./bin/sleep",
+      ATTEMPTS_FILE: failedAttemptsFile,
+      SLEEPS_FILE: failedSleepsFile
+    },
+    encoding: "utf8"
+  });
+  assert.equal(failure.status, 1, failure.stderr);
+  assert.equal(fs.readFileSync(failedAttemptsFile, "utf8"), "4");
+  assert.equal(fs.readFileSync(failedSleepsFile, "utf8"), "5\n20\n45\n");
+  assert.match(
+    fs.readFileSync(path.join(__dirname, "nsis-aslr", "build-stubs.sh"), "utf8"),
+    /retry-docker-pull\.sh/
+  );
 });
 
 test("loads Azure CLI staging without executing the installer", async () => {
