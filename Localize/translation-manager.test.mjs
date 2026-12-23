@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { brotliCompressSync } from "node:zlib";
@@ -12,11 +12,21 @@ import {
 } from "./translation-manager.mjs";
 
 function createLocalesDir(t) {
-  const localesDir = fs.mkdtempSync(
-    path.join(os.tmpdir(), "translation-manager-")
-  );
+  const localesDir = path.join(import.meta.dirname, `.translation-test-${randomUUID()}`);
+  fs.mkdirSync(localesDir);
   t.after(() => fs.rmSync(localesDir, { recursive: true, force: true }));
   return localesDir;
+}
+
+function createProject(t, catalog = { source: "plugins/plugin-catalog" }) {
+  const root = createLocalesDir(t);
+  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
+  fs.mkdirSync(path.dirname(managerPath));
+  fs.copyFileSync(new URL("./translation-manager.mjs", import.meta.url), managerPath);
+  writeFile(path.join(root, "package.json"), JSON.stringify({
+    headlamp: { plugins: [{ name: "plugin-catalog", ...catalog }] },
+  }));
+  return { root, managerPath };
 }
 
 function writeFile(filePath, content) {
@@ -25,12 +35,7 @@ function writeFile(filePath, content) {
 }
 
 test("collect preserves existing translations while scaffolding new keys", (t) => {
-  const root = createLocalesDir(t);
-  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
-  writeFile(
-    managerPath,
-    fs.readFileSync(new URL("./translation-manager.mjs", import.meta.url))
-  );
+  const { root, managerPath } = createProject(t);
   for (const namespace of ["translation", "glossary", "app"]) {
     writeFile(
       path.join(
@@ -81,12 +86,7 @@ test("collect preserves existing translations while scaffolding new keys", (t) =
 });
 
 test("collect preserves a translation when its key moves between namespaces", (t) => {
-  const root = createLocalesDir(t);
-  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
-  writeFile(
-    managerPath,
-    fs.readFileSync(new URL("./translation-manager.mjs", import.meta.url))
-  );
+  const { root, managerPath } = createProject(t);
   const frontendLocales = path.join(
     root,
     "node_modules/@headlamp-k8s/headlamp-source/source/frontend/src/i18n/locales/en"
@@ -121,9 +121,7 @@ test("collect preserves a translation when its key moves between namespaces", (t
 });
 
 test("collect fills blank English app messages without replacing translations", (t) => {
-  const root = createLocalesDir(t);
-  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
-  writeFile(managerPath, fs.readFileSync(new URL("./translation-manager.mjs", import.meta.url)));
+  const { root, managerPath } = createProject(t);
   const frontend = path.join(root, "node_modules/@headlamp-k8s/headlamp-source/source/frontend/src/i18n/locales/en");
   writeFile(path.join(frontend, "translation.json"), JSON.stringify({ Cancel: "Cancel", Enable: "Enable feature" }));
   writeFile(path.join(frontend, "glossary.json"), "{}");
@@ -144,12 +142,7 @@ test("collect fills blank English app messages without replacing translations", 
 });
 
 test("collect rejects a missing installed Headlamp translation source", (t) => {
-  const root = createLocalesDir(t);
-  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
-  writeFile(
-    managerPath,
-    fs.readFileSync(new URL("./translation-manager.mjs", import.meta.url))
-  );
+  const { managerPath } = createProject(t);
 
   const result = spawnSync(process.execPath, [managerPath, "collect"], {
     encoding: "utf-8",
@@ -172,12 +165,7 @@ test("collected Prometheus metric count uses correct English plurals", () => {
 });
 
 test("distribute rejects a translation when English changed after collection", (t) => {
-  const root = createLocalesDir(t);
-  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
-  writeFile(
-    managerPath,
-    fs.readFileSync(new URL("./translation-manager.mjs", import.meta.url))
-  );
+  const { root, managerPath } = createProject(t);
   writeFile(
     path.join(
       root,
@@ -280,12 +268,7 @@ test("maps OneLoc locale names to Headlamp locale directories", () => {
 });
 
 test("distribute-headlamp updates only installed Headlamp locales", (t) => {
-  const root = createLocalesDir(t);
-  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
-  writeFile(
-    managerPath,
-    fs.readFileSync(new URL("./translation-manager.mjs", import.meta.url))
-  );
+  const { root, managerPath } = createProject(t);
   writeFile(
     path.join(root, "Localize", "locales", "fr", "frontend-translation.json"),
     JSON.stringify({ greeting: "Bonjour" })
@@ -314,12 +297,7 @@ test("distribute-headlamp updates only installed Headlamp locales", (t) => {
 });
 
 test("distribute-headlamp writes mapped Headlamp locale directories", (t) => {
-  const root = createLocalesDir(t);
-  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
-  writeFile(
-    managerPath,
-    fs.readFileSync(new URL("./translation-manager.mjs", import.meta.url))
-  );
+  const { root, managerPath } = createProject(t);
   writeFile(
     path.join(
       root,
@@ -343,9 +321,7 @@ test("distribute-headlamp writes mapped Headlamp locale directories", (t) => {
 });
 
 test("distribute-packaged overlays AI Assistant translations and removes stale sidecars", (t) => {
-  const root = createLocalesDir(t);
-  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
-  writeFile(managerPath, fs.readFileSync(new URL("./translation-manager.mjs", import.meta.url)));
+  const { root, managerPath } = createProject(t);
   writeFile(
     path.join(root, "Localize/locales/fr/ai-assistant-translation.json"),
     JSON.stringify({ greeting: "Bonjour" })
@@ -371,3 +347,58 @@ test("distribute-packaged overlays AI Assistant translations and removes stale s
   });
   assert.equal(repeated.status, 0, repeated.stderr);
 });
+
+for (const archive of [false, true]) {
+  test(`catalog translations follow the ${archive ? "archive" : "source"} manifest entry`, (t) => {
+    const { root, managerPath } = createProject(t, archive ? { archive: "fixture.tar.gz" } : undefined);
+    const installed = path.join(root, "node_modules/@headlamp-k8s/headlamp-source/source");
+    const vendored = path.join(root, "plugins/plugin-catalog/locales");
+    const staged = path.join(installed, ".plugins/plugin-catalog/locales");
+    const external = path.join(root, "external-plugins/plugin-catalog/locales");
+    const collected = path.join(root, "Localize/locales");
+    const english = archive ? "Release greeting" : "Vendored greeting";
+    const official = { greeting: "Bonjour" };
+    const run = (command) => spawnSync(process.execPath, [managerPath, command], {
+      encoding: "utf8",
+      env: { ...process.env, HEADLAMP_PLUGINS_DIR: path.join(root, "external-plugins") },
+    });
+    const runOk = (command) => {
+      const result = run(command);
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+
+    for (const ns of ["translation", "glossary", "app"]) {
+      writeFile(path.join(installed, `frontend/src/i18n/locales/en/${ns}.json`), "{}");
+    }
+    writeFile(path.join(vendored, "en/translation.json"), JSON.stringify({ greeting: "Vendored greeting" }));
+    writeFile(path.join(external, "en/translation.json"), JSON.stringify({ greeting: english }));
+    writeFile(path.join(collected, "fr/plugin-catalog-translation.json"), JSON.stringify(official));
+
+    if (archive) {
+      const missing = run("collect");
+      assert.notEqual(missing.status, 0);
+      assert.match(missing.stderr, /Required translation source is missing: .*plugin-catalog/);
+    }
+    writeFile(path.join(staged, "en/translation.json"), JSON.stringify({ greeting: "Release greeting" }));
+    runOk("collect");
+    assert.deepEqual(read(path.join(collected, "en/plugin-catalog-translation.json")), { greeting: english });
+
+    const stagedFrench = path.join(staged, "fr/translation.json");
+    const vendoredFrench = path.join(vendored, "fr/translation.json");
+    const externalFrench = path.join(external, "fr/translation.json");
+    const releaseTranslation = { greeting: "Release translation" };
+    writeFile(stagedFrench, JSON.stringify(releaseTranslation));
+    writeFile(`${stagedFrench}.br`, brotliCompressSync(fs.readFileSync(stagedFrench)));
+    runOk("distribute-packaged");
+    runOk("distribute-packaged");
+    assert.deepEqual(read(stagedFrench), archive ? official : releaseTranslation);
+    assert.equal(fs.existsSync(`${stagedFrench}.br`), !archive);
+    assert.equal(fs.existsSync(vendoredFrench), false);
+    assert.equal(fs.existsSync(externalFrench), false);
+
+    runOk("distribute");
+    assert.deepEqual(read(archive ? stagedFrench : vendoredFrench), official);
+    assert.deepEqual(read(externalFrench), official);
+  });
+}

@@ -26,6 +26,9 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const OUTPUT_DIR = path.join(ROOT, "Localize/locales");
+const { headlamp } = readJson(path.join(ROOT, "package.json"));
+const catalog = headlamp.plugins.find(({ name }) => name === "plugin-catalog");
+const catalogUsesArchive = catalog?.archive !== undefined || catalog?.file !== undefined;
 
 const EXTERNAL_PLUGINS_DIR = path.resolve(
   process.env.HEADLAMP_PLUGINS_DIR ?? path.join(ROOT, "..", "plugins")
@@ -50,6 +53,10 @@ function packagedPluginLocales(name) {
     "locales",
   );
 }
+
+const catalogLocales = catalogUsesArchive
+  ? packagedPluginLocales("plugin-catalog")
+  : localPluginLocales("plugin-catalog");
 
 const HEADLAMP_LOCALES = {
   "pt-BR": "pt-br",
@@ -105,9 +112,10 @@ const SOURCES = [
   },
   {
     name: "plugin-catalog",
-    sourceDir: localPluginLocales("plugin-catalog"),
-    replaceDir: localPluginLocales("plugin-catalog"),
+    sourceDir: catalogLocales,
+    replaceDir: catalogLocales,
     mergeDir: externalPluginLocales("plugin-catalog"),
+    required: catalogUsesArchive,
     namespaces: ["translation"],
   },
   // Plugins that only live in the external repo: translated here, merged back
@@ -323,7 +331,7 @@ function scaffoldLanguages(sourceName, ns, sortedEntries, translationMemory = {}
  * directories. `replaceDir` targets are fully rewritten; `mergeDir` targets
  * keep every translation they already have and only gain the missing ones.
  */
-function distribute(sourceNames) {
+function distribute(sourceNames, { mergeExternal = true } = {}) {
   if (!fs.existsSync(OUTPUT_DIR)) {
     console.error(`No collected translations found at ${OUTPUT_DIR}`);
     process.exit(1);
@@ -357,7 +365,7 @@ function distribute(sourceNames) {
           replaced++;
         }
 
-        if (source.mergeDir) {
+        if (mergeExternal && source.mergeDir) {
           const sourceEn =
             readJson(
               path.join(OUTPUT_DIR, "en", collectedFileName(source.name, ns))
@@ -449,7 +457,9 @@ function main() {
   } else if (command === "distribute-headlamp") {
     distribute(new Set(["frontend"]));
   } else if (command === "distribute-packaged") {
-    distribute(new Set(["frontend", "ai-assistant"]));
+    const packagedSources = new Set(["frontend", "ai-assistant"]);
+    if (catalogUsesArchive) packagedSources.add("plugin-catalog");
+    distribute(packagedSources, { mergeExternal: false });
   } else {
     console.log("Usage:");
     console.log("  node Localize/translation-manager.mjs collect");
