@@ -33,6 +33,7 @@ import {
 } from "./download-retry";
 
 const nodeHttps = require("node:https") as typeof import("node:https");
+const nodeFs = require("node:fs") as typeof import("node:fs");
 
 const tempDirs: string[] = [];
 
@@ -456,6 +457,32 @@ test("rejects redirects without locations", async () => {
   }
 });
 
+test("rejects malformed redirect locations without an uncaught error", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-bad-url-"));
+  tempDirs.push(tempDir);
+  const server = createServer((_request, response) => {
+    response.writeHead(302, { location: "http://[" });
+    response.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    await assert.rejects(
+      downloadFile(
+        `http://127.0.0.1:${address.port}/redirect`,
+        path.join(tempDir, "artifact"),
+        { attempts: 1 }
+      ),
+      /redirect URL is invalid/
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+});
+
 test("downloads HTTPS responses through the secure transport", async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-https-download-"));
   tempDirs.push(tempDir);
@@ -527,18 +554,61 @@ test("coalesces repeated stream failures while cleaning partial output", async (
   assert.equal(fs.existsSync(outputPath), false);
 });
 
+test("closes HTTP transfers after destination stream errors", async (t) => {
+  const tempDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "aks-destination-error-")
+  );
+  tempDirs.push(tempDir);
+  let requestDestroyed = false;
+  const request = Object.assign(new EventEmitter(), {
+    setTimeout() {
+      return request;
+    },
+    destroy() {
+      requestDestroyed = true;
+      return request;
+    }
+  });
+  const response = Object.assign(new PassThrough(), {
+    statusCode: 200,
+    headers: {}
+  });
+  const destination = new PassThrough();
+  t.mock.method(nodeFs, "createWriteStream", () => destination);
+  t.mock.method(nodeHttps, "get", (_url, callback) => {
+    queueMicrotask(() => {
+      callback(response);
+      destination.emit("error", new Error("disk full"));
+    });
+    return request;
+  });
+  const outputPath = path.join(tempDir, "artifact.bin");
+
+  await assert.rejects(
+    downloadFile("https://example.test/artifact", outputPath, {
+      attempts: 1
+    }),
+    /disk full/
+  );
+  assert.equal(requestDestroyed, true);
+  assert.equal(response.destroyed, true);
+  assert.equal(destination.destroyed, true);
+});
+
 test("downloads redirected content through real transient HTTP retries", async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aks-live-download-"));
   tempDirs.push(tempDir);
   let redirects = 0;
+  let closedRedirects = 0;
   let artifactRequests = 0;
   let outputPath = "";
   let partialWasCleaned = false;
   const server = createServer((request, response) => {
     if (request.url === "/redirect") {
       redirects++;
+      response.on("close", () => closedRedirects++);
       response.writeHead(302, { location: "/artifact" });
-      response.end();
+      response.write("redirect body that must be destroyed");
       return;
     }
     if (request.url === "/artifact") {
@@ -577,6 +647,7 @@ test("downloads redirected content through real transient HTTP retries", async (
   }
 
   assert.equal(redirects, 2);
+  assert.equal(closedRedirects, 2);
   assert.equal(artifactRequests, 2);
   assert.deepEqual(delays, [5_000]);
   assert.equal(warnings.mock.callCount(), 1);
