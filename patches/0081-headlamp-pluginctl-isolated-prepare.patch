@@ -1,0 +1,37 @@
+From 6342870ee22cab9f33c9bf8b4915d38e111fa5dc Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
+Date: Wed, 16 Dec 2026 10:30:25 -0500
+Subject: [PATCH] app: Avoid hoisted TypeScript in pluginctl prepare
+
+---
+ app/package.json               | 3 +++
+ plugins/pluginctl/package.json | 2 +-
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/app/package.json b/app/package.json
+index 15c7e216d..b49ca830f 100644
+--- a/app/package.json
++++ b/app/package.json
+@@ -258,6 +258,9 @@
+       }
+     }
+   },
++  "allowScripts": {
++    "electron": true
++  },
+   "optionalDependencies": {
+     "dmg-license": "^1.0.11"
+   }
+diff --git a/plugins/pluginctl/package.json b/plugins/pluginctl/package.json
+index 587e6144a..eb0f66869 100644
+--- a/plugins/pluginctl/package.json
++++ b/plugins/pluginctl/package.json
+@@ -17,7 +17,7 @@
+   "private": false,
+   "scripts": {
+     "test": "npm run build:tests && node dist/test-pluginctl.js",
+-    "prepare": "node -e \"let t;try{t=require.resolve('typescript/bin/tsc')}catch(e){if(e.code==='MODULE_NOT_FOUND')process.exit(0);throw e}require('fs').rmSync('dist',{recursive:true,force:true});require('child_process').execFileSync(process.execPath,[t,'-p','tsconfig.build.json'],{stdio:'inherit'})\"",
++    "prepare": "node -e \"const fs=require('fs'),path=require('path');const t=path.join(process.cwd(),'node_modules','typescript','bin','tsc');if(!fs.existsSync(t))process.exit(0);fs.rmSync('dist',{recursive:true,force:true});require('child_process').execFileSync(process.execPath,[t,'-p','tsconfig.build.json'],{stdio:'inherit'})\"",
+     "prepack": "npm run build",
+     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && node node_modules/typescript/bin/tsc -p tsconfig.build.json",
+     "build:tests": "npm run build && node node_modules/typescript/bin/tsc -p tsconfig.json",

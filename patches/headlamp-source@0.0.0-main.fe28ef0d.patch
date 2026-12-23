@@ -1,0 +1,122 @@
+diff --git a/source/app/electron/preload.ts b/source/app/electron/preload.ts
+index 623d9a70e4b4d476f7a3b58a02d05011c6c09325..003ae8a9be42fa0aee1a0d36625cc710c923621b 100644
+--- a/source/app/electron/preload.ts
++++ b/source/app/electron/preload.ts
+@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld('desktopApi', {
+     capabilitySecret: string
+   ): Promise<StartProxyResult> =>
+     ipcRenderer.invoke('start-cluster-proxy', { ...target, capabilitySecret }),
++  // Compatibility marker used by AI Assistant to identify AKS Desktop.
++  registerAKSCluster: () => undefined,
+   send: (channel: string, data: unknown) => {
+     // allowed channels
+     const validChannels = [
+diff --git a/source/app/package.json b/source/app/package.json
+index bdcec5427b09cf22faa2a6e55d38c44ee9fc533c..1eb53b8b9a4a6751c1734f405e24821f2ebc6664 100644
+--- a/source/app/package.json
++++ b/source/app/package.json
+@@ -258,6 +258,9 @@
+       }
+     }
+   },
++  "allowScripts": {
++    "electron": true
++  },
+   "optionalDependencies": {
+     "dmg-license": "^1.0.11"
+   }
+diff --git a/source/app/scripts/coverage.d.ts b/source/app/scripts/coverage.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a30dc7caca623cec9a94a3769f3c432cd33d06c
+--- /dev/null
++++ b/source/app/scripts/coverage.d.ts
+@@ -0,0 +1,27 @@
++/**
++ * Instruments CommonJS source for the desktop coverage provider.
++ *
++ * @param source - Source text to instrument.
++ * @param filename - Source filename used for coverage metadata.
++ * @returns Instrumented source text.
++ */
++export function instrumentCode(source: string, filename: string): Promise<string>;
++/**
++ * Combines unit and raw coverage data into the requested report directory.
++ *
++ * @param unitFile - Unit-test coverage input file.
++ * @param rawDirectory - Directory containing raw coverage data.
++ * @param reportDirectory - Destination for merged coverage reports.
++ * @returns Details produced by the coverage merge implementation.
++ */
++export function mergeCoverage(
++  unitFile: string,
++  rawDirectory: string,
++  reportDirectory: string
++): Promise<unknown>;
++/**
++ * Creates the desktop build coverage plugin.
++ *
++ * @returns Coverage plugin consumed by the desktop build.
++ */
++export function createCoveragePlugin(): unknown;
+diff --git a/source/frontend/src/components/App/themeSlice.ts b/source/frontend/src/components/App/themeSlice.ts
+index 2baad64959466e6cca470bbecf7692b880fa9033..43c7df00ea661aed7699d8a440cd3d9c2d05a149 100644
+--- a/source/frontend/src/components/App/themeSlice.ts
++++ b/source/frontend/src/components/App/themeSlice.ts
+@@ -18,6 +18,7 @@ import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+ import { useSelector } from 'react-redux';
+ import { AppTheme } from '../../lib/AppTheme';
+ import {
++  AUTOMATIC_THEME_PREFERENCE_KEY,
+   clearSystemTheme,
+   getThemeName,
+   getUserSelectedThemeName,
+@@ -133,7 +134,9 @@ const themeSlice = createSlice({
+     /** Checks if the selected theme name doesn't exist anymore and sets a fallback */
+     ensureValidThemeName(state) {
+       const existingTheme = state.appThemes.find(it => it.name === state.name);
+-      if (!existingTheme) {
++      const automaticTheme = localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY);
++      const automaticThemeExists = state.appThemes.some(it => it.name === automaticTheme);
++      if (!existingTheme || (automaticTheme && !automaticThemeExists)) {
+         // Remove cached theme name so that getThemeName returns theme that
+         // preferred by OS and not the cached name
+         setAppTheme('');
+@@ -193,24 +196,10 @@ export const useCurrentAppTheme = () => {
+   }
+   const allThemes = useAppThemes();
+ 
+-  let currentTheme = allThemes.find(it => it.name === themeName);
++  const currentTheme = allThemes.find(it => it.name === themeName);
+ 
+   if (currentTheme) {
+     localStorage.setItem(currentThemeCacheKey, JSON.stringify(currentTheme));
+-  } else {
+-    // Try to load cached theme
+-    const cachedThemeRaw = localStorage.getItem(currentThemeCacheKey);
+-    if (cachedThemeRaw) {
+-      try {
+-        const cachedTheme = JSON.parse(cachedThemeRaw) as AppTheme | undefined;
+-
+-        if (cachedTheme && cachedTheme?.name === themeName) {
+-          currentTheme = cachedTheme;
+-        }
+-      } catch (e) {
+-        console.debug('Failed to parse cached theme from localStorage:', e);
+-      }
+-    }
+   }
+ 
+   return currentTheme ?? defaultAppThemes[0];
+diff --git a/source/plugins/pluginctl/package.json b/source/plugins/pluginctl/package.json
+index 4a7af25dd485b99eda1cd29d11df3883ff7893bf..81d0de035cb7629b219f360167f265abd933c68a 100644
+--- a/source/plugins/pluginctl/package.json
++++ b/source/plugins/pluginctl/package.json
+@@ -17,7 +17,7 @@
+   "private": false,
+   "scripts": {
+     "test": "npm run build:tests && node dist/test-pluginctl.js",
+-    "prepare": "node -e \"let t;try{t=require.resolve('typescript/bin/tsc')}catch(e){if(e.code==='MODULE_NOT_FOUND')process.exit(0);throw e}require('fs').rmSync('dist',{recursive:true,force:true});require('child_process').execFileSync(process.execPath,[t,'-p','tsconfig.build.json'],{stdio:'inherit'})\"",
++    "prepare": "node -e \"const fs=require('fs'),path=require('path');const t=path.join(process.cwd(),'node_modules','typescript','bin','tsc');if(!fs.existsSync(t))process.exit(0);fs.rmSync('dist',{recursive:true,force:true});require('child_process').execFileSync(process.execPath,[t,'-p','tsconfig.build.json'],{stdio:'inherit'})\"",
+     "prepack": "npm run build",
+     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && node node_modules/typescript/bin/tsc -p tsconfig.build.json",
+     "build:tests": "npm run build && node node_modules/typescript/bin/tsc -p tsconfig.json",
