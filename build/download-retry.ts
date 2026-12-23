@@ -141,7 +141,7 @@ async function downloadFileOnce(
     const request = transport.get(target, (response) => {
       const statusCode = Number(response.statusCode);
       if (statusCode >= 300 && statusCode < 400 && response.headers.location) {
-        response.resume();
+        response.destroy();
         if (redirects >= 10) {
           reject(
             new HttpDownloadError(
@@ -151,8 +151,20 @@ async function downloadFileOnce(
           );
           return;
         }
+        let redirectUrl: URL;
+        try {
+          redirectUrl = new URL(response.headers.location, target);
+        } catch {
+          reject(
+            new HttpDownloadError(
+              "Download redirect URL is invalid.",
+              statusCode,
+            ),
+          );
+          return;
+        }
         void downloadFileOnce(
-          new URL(response.headers.location, target).toString(),
+          redirectUrl.toString(),
           outputPath,
           redirects + 1,
           timeoutMs,
@@ -160,7 +172,7 @@ async function downloadFileOnce(
         return;
       }
       if (statusCode !== 200) {
-        response.resume();
+        response.destroy();
         reject(
           new HttpDownloadError(
             `Failed to download: HTTP ${statusCode}`,
@@ -175,6 +187,8 @@ async function downloadFileOnce(
       const fail = (error: unknown) => {
         if (settled) return;
         settled = true;
+        response.destroy();
+        request.destroy();
         file.destroy();
         void finished(file, { cleanup: true })
           .catch(() => undefined)
