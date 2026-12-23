@@ -91,18 +91,44 @@ export default function DeployWizardPure({
   const { t } = useTranslation();
 
   return (
-    <Container maxWidth="lg" sx={{ py: 3 }}>
+    <Container
+      maxWidth="lg"
+      sx={{
+        py: 3,
+        flex: 1,
+        minHeight: 0,
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
       <Typography
         id="deploy-wizard-dialog-title"
         variant="h4"
         gutterBottom
-        sx={{ fontWeight: 600, mb: 2 }}
+        sx={{ fontWeight: 600, mb: 2, flexShrink: 0 }}
       >
         {t('Deploy Application')}
       </Typography>
-      <Card>
-        <CardContent sx={{ p: 0 }}>
-          <Box>
+      <Card
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
+        <CardContent
+          sx={{
+            p: 0,
+            '&:last-child': { pb: 0 },
+            flex: 1,
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          <Box sx={{ flexShrink: 0 }}>
             <Breadcrumb
               steps={[t('Source'), t('Configure'), t('Deploy')]}
               activeStep={activeStep}
@@ -111,25 +137,27 @@ export default function DeployWizardPure({
           </Box>
           <Box
             sx={{
-              height: '55vh',
+              flex: 1,
+              minHeight: 0,
               overflowY: 'auto',
               overflowX: 'hidden',
               px: 3,
               pt: 3,
+              pb: 2,
             }}
           >
             {stepContent}
           </Box>
           <Box
             sx={{
+              flexShrink: 0,
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
               px: 3,
-              py: 3,
+              py: 2,
               borderTop: '1px solid',
               borderColor: 'divider',
-              marginTop: 2,
             }}
           >
             {activeStep === WizardStep.DEPLOY ? (

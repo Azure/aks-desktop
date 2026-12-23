@@ -91,9 +91,7 @@ export default function SourceStep({ sourceType, onSourceTypeChange }: SourceSte
                 overflow: 'visible',
                 display: 'flex',
                 flexDirection: 'column',
-                height: '42vh',
                 minHeight: '350px',
-                maxHeight: '500px',
                 '&:hover': {
                   transform: 'translateY(-4px)',
                   boxShadow: selected ? 6 : 4,

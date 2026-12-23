@@ -111,6 +111,37 @@ describe('DeployWizardPure — DeployStepError story interactions', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+describe('DeployWizardPure — flex layout', () => {
+  it('sizes the step content area with flex instead of a fixed 55vh height', () => {
+    const { container } = renderStory(SourceStep.args!, {
+      stepContent: <div data-testid="step-inner">Step body</div>,
+    });
+
+    const outerContainer = container.firstElementChild as HTMLElement;
+    const stepBox = screen.getByTestId('step-inner').parentElement as HTMLElement;
+    const cardContent = stepBox.parentElement as HTMLElement;
+    const card = cardContent.parentElement as HTMLElement;
+
+    expect(getComputedStyle(outerContainer).display).toBe('flex');
+    expect(getComputedStyle(outerContainer).flexDirection).toBe('column');
+    expect(getComputedStyle(outerContainer).height).toBe('100%');
+
+    expect(getComputedStyle(card).display).toBe('flex');
+    expect(getComputedStyle(card).flexGrow).toBe('1');
+    expect(getComputedStyle(card).minHeight).toBe('0');
+
+    expect(getComputedStyle(cardContent).display).toBe('flex');
+    expect(getComputedStyle(cardContent).flexGrow).toBe('1');
+    expect(getComputedStyle(cardContent).minHeight).toBe('0');
+
+    expect(getComputedStyle(stepBox).flexGrow).toBe('1');
+    expect(getComputedStyle(stepBox).minHeight).toBe('0');
+    expect(getComputedStyle(stepBox).height).not.toBe('55vh');
+    expect(getComputedStyle(stepBox).overflowY).toBe('auto');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 describe('DeployWizardPure — DeployStepDeploying story interactions', () => {
   it('does not call handleDeploy when Deploy is clicked while deploying', () => {
     const handleDeploy = vi.fn().mockResolvedValue(undefined);

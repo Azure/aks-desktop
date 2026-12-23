@@ -61,19 +61,20 @@ export default function DeployPure({
     <Box
       sx={{
         height: '100%',
-        overflowX: 'auto',
-        overflowY: 'hidden',
         display: 'flex',
         flexDirection: 'column',
       }}
     >
-      <Typography variant="h6" gutterBottom>
+      <Typography variant="h6" gutterBottom sx={{ flexShrink: 0 }}>
         {t('Review & Deploy')}
       </Typography>
       {quotaWarnings.length > 0 && !deployResult && (
         <Box
           role="status"
           sx={{
+            flexShrink: 0,
+            maxHeight: 160,
+            overflowY: 'auto',
             mb: 1,
             p: 1.5,
             border: '1px solid',
@@ -118,6 +119,9 @@ export default function DeployPure({
         <Box
           role={deployResult === 'error' ? 'alert' : 'status'}
           sx={{
+            flexShrink: 0,
+            maxHeight: 160,
+            overflowY: 'auto',
             mb: 1,
             p: 1.5,
             border: '1px solid',
@@ -150,7 +154,7 @@ export default function DeployPure({
       )}
       {sourceType === 'container' ? (
         <>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1, flexShrink: 0 }}>
             {t('Generated Kubernetes manifests (namespace: {{namespace}})', {
               namespace: namespace || 'default',
             })}
@@ -162,7 +166,7 @@ export default function DeployPure({
               borderRadius: 1,
               overflow: 'hidden',
               flex: 1,
-              minHeight: 0,
+              minHeight: 200,
               display: 'flex',
             }}
           >
@@ -211,12 +215,12 @@ export default function DeployPure({
         </>
       ) : (
         <>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2, flexShrink: 0 }}>
             {t('Resources to be deployed ({{count}} object)', {
               count: yamlObjects.length,
             })}
           </Typography>
-          <Stack spacing={1.5} sx={{ overflowY: 'auto', minHeight: '200px' }}>
+          <Stack spacing={1.5} sx={{ flex: 1, minHeight: '200px', overflowY: 'auto' }}>
             {yamlObjects.map((obj, index) => (
               <Paper
                 key={`${obj.kind}|${obj.namespace ?? 'default'}|${obj.name}|${index}`}
