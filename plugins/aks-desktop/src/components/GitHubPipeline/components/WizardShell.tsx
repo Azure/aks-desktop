@@ -28,7 +28,7 @@ function StepIndicator({
   isCompleted: boolean;
 }) {
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
       <Box
         sx={{
           width: 24,
@@ -77,9 +77,9 @@ export function WizardShell({
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
       {/* Header */}
-      <Box sx={{ px: 3, pt: 3, pb: 2, flexShrink: 0 }}>
+      <Box sx={{ px: { xs: 2, sm: 3 }, pt: 3, pb: 2, flexShrink: 0 }}>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-          <Box>
+          <Box sx={{ minWidth: 0, pr: 1 }}>
             <Typography variant="h5" sx={{ fontWeight: 600 }}>
               {t('Configure Pipeline')}
             </Typography>
@@ -95,7 +95,17 @@ export function WizardShell({
         </Box>
 
         {/* Stepper */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: 2.5 }}>
+        <Box
+          aria-label={t('Wizard steps')}
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1.5,
+            mt: 2.5,
+            pb: 1,
+            overflowX: 'auto',
+          }}
+        >
           {steps.map((label, i) => (
             <React.Fragment key={i}>
               {i > 0 && (
@@ -117,7 +127,7 @@ export function WizardShell({
       </Box>
 
       {/* Content */}
-      <Box sx={{ flex: 1, overflow: 'auto', px: 3, py: 2 }}>
+      <Box sx={{ flex: 1, overflow: 'auto', px: { xs: 2, sm: 3 }, py: 2 }}>
         {showCancelConfirm ? (
           <Alert
             severity="warning"
@@ -157,14 +167,16 @@ export function WizardShell({
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            px: 3,
+            flexWrap: 'wrap',
+            gap: 1,
+            px: { xs: 2, sm: 3 },
             py: 2,
             borderTop: '1px solid',
             borderColor: 'divider',
             flexShrink: 0,
           }}
         >
-          <Box sx={{ display: 'flex', gap: 1.5 }}>{footerActions}</Box>
+          <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>{footerActions}</Box>
           {onCancel ? (
             <Button
               size="small"

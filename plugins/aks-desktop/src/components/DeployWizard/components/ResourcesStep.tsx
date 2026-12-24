@@ -38,7 +38,10 @@ export default function ResourcesStep({ containerConfig }: ResourcesStepProps) {
       <Box
         sx={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(2, minmax(260px, 1fr))',
+          gridTemplateColumns: {
+            xs: 'minmax(0, 1fr)',
+            sm: 'repeat(2, minmax(0, 1fr))',
+          },
           gap: 2,
         }}
       >
