@@ -126,7 +126,7 @@ export function PipelineDeployDialog({
           )}
         </Box>
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap', rowGap: 1 }}>
         <Button onClick={handleClose}>{result ? t('Close') : t('Cancel')}</Button>
         {!result && (
           <Button

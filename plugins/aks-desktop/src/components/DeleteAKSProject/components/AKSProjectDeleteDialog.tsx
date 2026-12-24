@@ -107,7 +107,7 @@ export const AKSProjectDeleteDialog: React.FC<AKSProjectDeleteDialogProps> = ({
           </Typography>
         </DialogContentText>
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap', rowGap: 1 }}>
         <Button onClick={onClose} color="secondary" variant="contained">
           {t('Cancel')}
         </Button>
