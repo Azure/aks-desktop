@@ -87,8 +87,10 @@ function ScalingCard({ project }: ScalingCardProps) {
       <Box
         sx={{
           display: 'flex',
-          alignItems: 'center',
           justifyContent: 'space-between',
+          flexDirection: { xs: 'column', sm: 'row' },
+          alignItems: { xs: 'stretch', sm: 'center' },
+          gap: 1,
           mb: 2,
         }}
       >
@@ -99,6 +101,7 @@ function ScalingCard({ project }: ScalingCardProps) {
           loading={loading}
           onDeploymentChange={setSelectedDeployment}
           suppressLiveRegion
+          sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { xs: 0, sm: 200 } }}
         />
       </Box>
 
