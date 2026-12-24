@@ -22,7 +22,7 @@ export default function EnvVarsStep({ containerConfig }: EnvVarsStepProps) {
     <>
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         {containerConfig.config.envVars.map((pair, idx) => (
-          <Box key={idx} sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+          <Box key={idx} sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
             <TextField
               label={t('Key')}
               value={pair.key}
@@ -39,7 +39,7 @@ export default function EnvVarsStep({ containerConfig }: EnvVarsStepProps) {
                 v[idx] = { ...v[idx], key: e.target.value };
                 containerConfig.setConfig(c => ({ ...c, envVars: v }));
               }}
-              sx={{ flex: 1 }}
+              sx={{ flex: '1 1 140px', minWidth: 0 }}
             />
             <TextField
               label={t('Value')}
@@ -53,7 +53,7 @@ export default function EnvVarsStep({ containerConfig }: EnvVarsStepProps) {
                 v[idx] = { ...v[idx], value: e.target.value };
                 containerConfig.setConfig(c => ({ ...c, envVars: v }));
               }}
-              sx={{ flex: 1 }}
+              sx={{ flex: '1 1 140px', minWidth: 0 }}
             />
             <Tooltip
               title={

@@ -243,7 +243,7 @@ function CreateNamespaceContent() {
             <Box
               sx={{
                 display: 'grid',
-                gridTemplateColumns: '160px 1fr',
+                gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: '160px minmax(0, 1fr)' },
                 gap: 1.5,
                 p: 2,
                 borderRadius: 1,
@@ -254,14 +254,14 @@ function CreateNamespaceContent() {
               <Typography variant="body2" color="text.secondary">
                 {t('Cluster')}
               </Typography>
-              <Typography variant="body2" fontWeight="bold">
+              <Typography variant="body2" fontWeight="bold" sx={{ overflowWrap: 'anywhere' }}>
                 {selectedCluster}
               </Typography>
 
               <Typography variant="body2" color="text.secondary">
                 {t('Namespace Name')}
               </Typography>
-              <Typography variant="body2" fontWeight="bold">
+              <Typography variant="body2" fontWeight="bold" sx={{ overflowWrap: 'anywhere' }}>
                 {namespaceName}
               </Typography>
 
@@ -471,7 +471,7 @@ function CreateNamespaceContent() {
                       {t('Enter a name for your first application to get started with deployment.')}
                     </Typography>
                   </Box>
-                  <Box sx={{ display: 'flex', gap: 2, justifyContent: 'center' }}>
+                  <Box sx={{ display: 'flex', gap: 2, justifyContent: 'center', flexWrap: 'wrap' }}>
                     <Button
                       variant="outlined"
                       onClick={() => {

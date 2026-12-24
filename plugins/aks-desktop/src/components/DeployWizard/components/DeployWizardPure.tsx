@@ -95,6 +95,7 @@ export default function DeployWizardPure({
       maxWidth="lg"
       sx={{
         py: 3,
+        px: { xs: 1, sm: 2 },
         flex: 1,
         minHeight: 0,
         height: '100%',
@@ -141,7 +142,7 @@ export default function DeployWizardPure({
               minHeight: 0,
               overflowY: 'auto',
               overflowX: 'hidden',
-              px: 3,
+              px: { xs: 2, sm: 3 },
               pt: 3,
               pb: 2,
             }}
@@ -154,7 +155,7 @@ export default function DeployWizardPure({
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              px: 3,
+              px: { xs: 2, sm: 3 },
               py: 2,
               borderTop: '1px solid',
               borderColor: 'divider',

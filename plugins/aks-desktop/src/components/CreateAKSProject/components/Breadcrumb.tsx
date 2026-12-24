@@ -27,12 +27,9 @@ export const Breadcrumb: React.FC<BreadcrumbProps> = ({ steps, activeStep, onSte
         alignItems: 'center',
         // @ts-ignore todo: fix this
         backgroundColor: theme.palette.background.muted,
-        px: 3,
+        px: { xs: 2, sm: 3 },
         py: 2,
         overflowX: 'auto',
-        [theme.breakpoints.down('md')]: {
-          flexDirection: 'column',
-        },
       })}
     >
       {steps.map((label, index) => (
@@ -50,6 +47,7 @@ export const Breadcrumb: React.FC<BreadcrumbProps> = ({ steps, activeStep, onSte
             }}
             sx={{
               display: 'flex',
+              flexShrink: 0,
               alignItems: 'center',
               cursor: 'pointer',
               transition: 'all 0.2s ease',

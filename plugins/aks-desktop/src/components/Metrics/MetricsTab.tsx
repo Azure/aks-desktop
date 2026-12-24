@@ -102,12 +102,22 @@ const MetricsTab: React.FC<MetricsTabProps> = ({ project }) => {
 
   return (
     <Box sx={{ p: 3 }}>
-      <Box sx={{ mb: 3, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Box
+        sx={{
+          mb: 3,
+          display: 'flex',
+          flexDirection: { xs: 'column', sm: 'row' },
+          justifyContent: 'space-between',
+          alignItems: { xs: 'stretch', sm: 'center' },
+          gap: 2,
+        }}
+      >
         <Typography variant="h5">{t('Application Metrics')}</Typography>
         <DeploymentSelector
           selectedDeployment={selectedDeployment}
           deployments={deployments}
           onDeploymentChange={handleDeploymentChange}
+          sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { xs: 0, sm: 200 } }}
         />
       </Box>
 

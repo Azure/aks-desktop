@@ -93,7 +93,13 @@ export default function NetworkingStep({ containerConfig }: NetworkingStepProps)
       <Box
         role="group"
         aria-label={t('Service type')}
-        sx={{ display: 'flex', gap: 2, width: '100%', mt: 1 }}
+        sx={{
+          display: 'flex',
+          flexDirection: { xs: 'column', sm: 'row' },
+          gap: 2,
+          width: '100%',
+          mt: 1,
+        }}
       >
         <Box
           role="button"

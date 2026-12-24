@@ -137,7 +137,7 @@ export function ConversionDialog({
           )}
         </DialogContentText>
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap' }}>
         <Button onClick={onClose} color="secondary" variant="contained" disabled={converting}>
           {t('Cancel')}
         </Button>

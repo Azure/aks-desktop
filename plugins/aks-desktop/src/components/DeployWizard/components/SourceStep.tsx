@@ -59,7 +59,11 @@ export default function SourceStep({ sourceType, onSourceTypeChange }: SourceSte
       <Typography variant="body1" color="text.secondary" sx={{ mb: 4 }}>
         {t('Choose a source for your deployment (container image, repo, etc.).')}
       </Typography>
-      <Box role="group" aria-label={t('Deployment source')} sx={{ display: 'flex', gap: 3, mt: 2 }}>
+      <Box
+        role="group"
+        aria-label={t('Deployment source')}
+        sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 3, mt: 2 }}
+      >
         {deploymentSources.map(source => {
           const selected = sourceType === source.type;
           const iconName =
@@ -91,7 +95,9 @@ export default function SourceStep({ sourceType, onSourceTypeChange }: SourceSte
                 overflow: 'visible',
                 display: 'flex',
                 flexDirection: 'column',
-                minHeight: '350px',
+                height: { xs: 'auto', md: '42vh' },
+                minHeight: { xs: 0, md: '350px' },
+                maxHeight: { xs: 'none', md: '500px' },
                 '&:hover': {
                   transform: 'translateY(-4px)',
                   boxShadow: selected ? 6 : 4,

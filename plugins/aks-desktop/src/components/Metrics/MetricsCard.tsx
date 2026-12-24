@@ -53,8 +53,10 @@ function MetricsCard({ project }: MetricsCardProps) {
       <Box
         sx={{
           display: 'flex',
-          alignItems: 'center',
           justifyContent: 'space-between',
+          flexDirection: { xs: 'column', sm: 'row' },
+          alignItems: { xs: 'stretch', sm: 'center' },
+          gap: 1,
           mb: 2,
         }}
       >
@@ -64,6 +66,7 @@ function MetricsCard({ project }: MetricsCardProps) {
           deployments={deployments}
           loading={loading}
           onDeploymentChange={setSelectedDeployment}
+          sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { xs: 0, sm: 200 } }}
         />
       </Box>
 
