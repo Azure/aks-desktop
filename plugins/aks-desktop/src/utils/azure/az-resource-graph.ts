@@ -189,7 +189,9 @@ export async function getClustersViaGraph(
         version = tostring(properties.kubernetesVersion),
         status = tostring(properties.provisioningState),
         powerState = tostring(properties.powerState.code),
-        azureRbacEnabled = tobool(properties.aadProfile.enableAzureRbac)
+        azureRbacEnabled = tobool(properties.aadProfile.enableAzureRbac),
+        isPrivate = tobool(properties.apiServerAccessProfile.enablePrivateCluster),
+        privateFqdn = tostring(properties.privateFQDN)
     | order by name asc, id asc
   `;
 
@@ -208,6 +210,9 @@ export async function getClustersViaGraph(
       typeof cluster.azureRbacEnabled === 'boolean'
         ? { enableAzureRbac: cluster.azureRbacEnabled }
         : undefined,
+    // Absent stays unknown, so a missing column never marks a cluster public.
+    isPrivate: typeof cluster.isPrivate === 'boolean' ? cluster.isPrivate : undefined,
+    privateFqdn: cluster.privateFqdn || undefined,
   }));
 }
 

@@ -297,6 +297,85 @@ describe('Azure AKS utilities', () => {
     });
   });
 
+  test('carries the private API server flag through the cluster list', async () => {
+    mocks.getClusters.mockResolvedValue([
+      { name: 'private', resourceGroup: 'rg', isPrivate: true, privateFqdn: 'p.privatelink.x' },
+      { name: 'public', resourceGroup: 'rg', isPrivate: false },
+      { name: 'unknown', resourceGroup: 'rg' },
+    ]);
+
+    const result = await getAKSClusters('sub-1');
+
+    expect(result.clusters?.map(cluster => cluster.isPrivate)).toEqual([true, false, undefined]);
+    expect(result.clusters?.map(cluster => cluster.privateFqdn)).toEqual([
+      'p.privatelink.x',
+      undefined,
+      undefined,
+    ]);
+  });
+
+  test.each([
+    ['private', true, {}, true],
+    ['public clears a stale fact', false, { privateApiServer: true }, false],
+    [
+      'unknown keeps the fact for the same scope, regardless of case',
+      undefined,
+      {
+        azureRegistration: { subscriptionId: 'SUB-1', resourceGroup: 'RG-1' },
+        privateApiServer: true,
+      },
+      true,
+    ],
+    [
+      'unknown clears a public fact from another resource group',
+      undefined,
+      {
+        azureRegistration: { subscriptionId: 'sub-1', resourceGroup: 'rg-2' },
+        privateApiServer: false,
+      },
+      undefined,
+    ],
+    [
+      'unknown does not carry over an unscoped fact',
+      undefined,
+      { privateApiServer: true },
+      undefined,
+    ],
+    ['unknown stores nothing', undefined, {}, undefined],
+  ])(
+    'persists the private API server fact on registration: %s',
+    async (_label, isPrivate, existing, stored) => {
+      desktopRegisterAKSCluster.mockResolvedValue(successResult);
+      mocks.getClusterSettings.mockReturnValue({ allowedNamespaces: ['keep'], ...existing });
+
+      await registerAKSCluster('sub-1', 'rg-1', 'private-1', undefined, false, isPrivate);
+
+      const saved = mocks.setClusterSettings.mock.calls.at(-1)?.[1];
+      expect(saved).toMatchObject({
+        allowedNamespaces: ['keep'],
+        azureRegistration: { subscriptionId: 'sub-1', resourceGroup: 'rg-1' },
+      });
+      expect(saved.privateApiServer).toBe(stored);
+    }
+  );
+
+  test('persists the private API server fact when re-registering an active cluster', async () => {
+    desktopRegisterAKSCluster.mockResolvedValue(successResult);
+    mocks.getClusterSettings.mockReturnValue({
+      azureRegistration: { subscriptionId: 'sub-1', resourceGroup: 'rg-1' },
+    });
+
+    await expect(
+      registerAKSCluster('sub-1', 'rg-1', 'private-2', undefined, true, true)
+    ).resolves.toMatchObject({ success: true });
+
+    expect(desktopRegisterAKSCluster).not.toHaveBeenCalled();
+    expect(mocks.setClusterSettings).toHaveBeenCalledWith('private-2', {
+      azureRegistration: { subscriptionId: 'sub-1', resourceGroup: 'rg-1' },
+      privateApiServer: true,
+    });
+  });
+
   test('drops stale Arc metadata when persisting a managed registration', async () => {
     desktopRegisterAKSCluster.mockResolvedValue(successResult);
     mocks.getClusterSettings.mockReturnValue({
@@ -514,11 +593,20 @@ describe('Azure AKS utilities', () => {
 
     reconcileRegisteredClusterNames(['removed-cluster-name']);
     reconcileRegisteredClusterNames([]);
+    mocks.getClusterSettings.mockReturnValue({
+      azureRegistration: { subscriptionId: 'first-sub', resourceGroup: 'first-rg' },
+      privateApiServer: true,
+      allowedNamespaces: ['keep'],
+    });
 
     await expect(
-      registerAKSCluster('second-sub', 'second-rg', 'removed-cluster-name', undefined, false)
+      registerAKSCluster('second-sub', 'second-rg', 'removed-cluster-name')
     ).resolves.toEqual(successResult);
 
+    expect(mocks.setClusterSettings).toHaveBeenLastCalledWith('removed-cluster-name', {
+      azureRegistration: { subscriptionId: 'second-sub', resourceGroup: 'second-rg' },
+      allowedNamespaces: ['keep'],
+    });
     expect(desktopRegisterAKSCluster).toHaveBeenNthCalledWith(
       2,
       'second-sub',

@@ -52,7 +52,10 @@ const cluster = {
 };
 
 const arcCluster = { ...cluster, clusterType: 'aksarc' as const };
-const selection: { current: typeof cluster | typeof arcCluster } = { current: cluster };
+const privateCluster = { ...cluster, isPrivate: true };
+const selection: { current: typeof cluster | typeof arcCluster | typeof privateCluster } = {
+  current: cluster,
+};
 
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
   useTranslation: () => ({
@@ -332,6 +335,18 @@ describe('RegisterAKSClusterDialog telemetry', () => {
     expect(telemetryCallsAsJson()).not.toContain('sensitive');
   });
 
+  test('passes the private API server flag to the shared registration boundary', async () => {
+    selection.current = privateCluster;
+    mocks.registerAKSCluster.mockResolvedValue({ success: false, message: 'scope conflict' });
+    renderDialog();
+    selectRequiredValues();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+
+    await waitFor(() => expect(mocks.registerAKSCluster).toHaveBeenCalledTimes(1));
+    expect(mocks.registerAKSCluster.mock.calls[0][5]).toBe(true);
+  });
+
   test('passes active cluster state to the shared registration boundary', async () => {
     mocks.registeredClusters.add(cluster.name);
     mocks.registerAKSCluster.mockResolvedValue({ success: false, message: 'scope conflict' });
@@ -346,7 +361,8 @@ describe('RegisterAKSClusterDialog telemetry', () => {
       cluster.resourceGroup,
       cluster.name,
       undefined,
-      true
+      true,
+      undefined
     );
   });
 

@@ -41,6 +41,11 @@ declare module '@kinvolk/headlamp-plugin/lib' {
 
   /** Register a hook that runs before a cluster is opened. */
   export function registerClusterProviderPreOpen(hook: ClusterPreOpenHook): void;
+
+  /** Get the plugin's translator outside React, after the current locale loads. */
+  export function getPluginTranslation(
+    pluginName: string
+  ): Promise<(key: string, options?: Record<string, unknown>) => string>;
 }
 
 export {};

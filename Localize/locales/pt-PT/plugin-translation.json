@@ -906,5 +906,7 @@
   "Reusing the saved managed identity. No replacement identity will be created.": "",
   "Saved managed identity": "",
   "The saved managed identity and its permissions will be revalidated for this pipeline.": "",
-  "Checking container registry permissions...": ""
+  "Checking container registry permissions...": "",
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "",
+  "Private cluster": ""
 }
