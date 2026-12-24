@@ -234,14 +234,17 @@ export default function DeployPure({
                   },
                 }}
               >
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
                   <Chip
                     label={obj.kind}
                     size="small"
                     color="primary"
                     sx={{ fontWeight: 600, minWidth: 120 }}
                   />
-                  <Typography variant="body1" sx={{ fontWeight: 500, flex: 1 }}>
+                  <Typography
+                    variant="body1"
+                    sx={{ fontWeight: 500, flex: '1 1 160px', overflowWrap: 'anywhere' }}
+                  >
                     {obj.name}
                   </Typography>
                   {obj.namespace && (
