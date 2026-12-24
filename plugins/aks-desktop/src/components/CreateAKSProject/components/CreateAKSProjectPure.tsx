@@ -435,7 +435,7 @@ export default function CreateAKSProjectPure({
               sx={{ mb: 1 }}
             />
           </DialogContent>
-          <DialogActions sx={{ px: 3, pb: 2 }}>
+          <DialogActions sx={{ px: 3, pb: 2, flexWrap: 'wrap' }}>
             <Button variant="outlined" onClick={onCancelSuccess}>
               {t('Cancel')}
             </Button>
@@ -543,7 +543,7 @@ export default function CreateAKSProjectPure({
               {creationError}
             </Typography>
           </DialogContent>
-          <DialogActions sx={{ justifyContent: 'center', pb: 2 }}>
+          <DialogActions sx={{ justifyContent: 'center', pb: 2, flexWrap: 'wrap' }}>
             {onRetryError && (
               <Button variant="contained" onClick={onRetryError} disabled={isCreating}>
                 {t('Retry')}

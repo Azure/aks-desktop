@@ -259,7 +259,7 @@ export function AksHybridEdgeProxyStartDialog({
           )}
         </Box>
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap' }}>
         {phase === 'error' && (
           <>
             <Button onClick={close}>{t('Close')}</Button>

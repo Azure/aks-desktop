@@ -122,7 +122,7 @@ export const ScalingEditDialog: React.FC<ScalingEditDialogProps> = ({
           />
         )}
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap' }}>
         <Button onClick={onClose} disabled={saving}>
           {t('Cancel')}
         </Button>
