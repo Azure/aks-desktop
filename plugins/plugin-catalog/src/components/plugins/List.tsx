@@ -269,7 +269,12 @@ export function PurePluginList({
         actions={[
           <TextField
             key="search"
-            sx={{ width: '20vw', margin: '0 1rem' }}
+            sx={{
+              width: { xs: '100%', sm: 'calc(100% - 2rem)', md: '20vw' },
+              minWidth: { md: 240 },
+              maxWidth: { sm: 400 },
+              margin: { xs: 0, sm: '0 1rem' },
+            }}
             id="outlined-basic"
             label={t('Search')}
             value={search}

@@ -24,7 +24,13 @@ export function PluginCard(props: PluginCardProps) {
   const { t } = useTranslation();
 
   return (
-    <Box maxWidth="30%" width="400px" m={1}>
+    <Box
+      sx={{
+        width: { xs: '100%', sm: 'calc(50% - 8px)', md: 'calc(33.333% - 10.667px)' },
+        minWidth: 0,
+        m: 0,
+      }}
+    >
       <Card
         sx={{
           height: '100%',
