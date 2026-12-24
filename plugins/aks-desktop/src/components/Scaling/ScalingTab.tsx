@@ -97,13 +97,23 @@ const ScalingTab: React.FC<ScalingTabProps> = ({ project }) => {
   return (
     <Box sx={{ p: 3 }}>
       {/* Header */}
-      <Box sx={{ mb: 3, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Box
+        sx={{
+          mb: 3,
+          display: 'flex',
+          flexDirection: { xs: 'column', sm: 'row' },
+          justifyContent: 'space-between',
+          alignItems: { xs: 'stretch', sm: 'center' },
+          gap: 2,
+        }}
+      >
         <Typography variant="h5">{t('Scaling')}</Typography>
         <DeploymentSelector
           selectedDeployment={selectedDeployment}
           deployments={deployments}
           loading={loading}
           onDeploymentChange={setSelectedDeployment}
+          sx={{ width: { xs: '100%', sm: 'auto' }, minWidth: { xs: 0, sm: 200 } }}
         />
       </Box>
 
@@ -134,7 +144,9 @@ const ScalingTab: React.FC<ScalingTabProps> = ({ project }) => {
               sx={{
                 display: 'flex',
                 justifyContent: 'space-between',
-                alignItems: 'center',
+                alignItems: { xs: 'stretch', sm: 'center' },
+                flexDirection: { xs: 'column', sm: 'row' },
+                gap: 1,
                 mb: 1.5,
               }}
             >

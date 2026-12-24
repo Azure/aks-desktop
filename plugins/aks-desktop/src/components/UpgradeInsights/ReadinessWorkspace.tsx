@@ -215,7 +215,7 @@ export default function ReadinessWorkspace({
           }
         )}
       </Typography>
-      <Stack direction="row" spacing={2} flexWrap="wrap">
+      <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap>
         <TextField
           label={t('Search clusters, subscriptions, regions or fleets')}
           value={query}
@@ -224,13 +224,14 @@ export default function ReadinessWorkspace({
             setQuery(event.target.value);
             setPage(1);
           }}
+          sx={{ minWidth: { xs: '100%', sm: 240 } }}
         />
         <TextField
           select
           label={t('Region')}
           value={region}
           disabled={busy}
-          sx={{ minWidth: 150 }}
+          sx={{ minWidth: { xs: '100%', sm: 150 } }}
           onChange={event => {
             setRegion(event.target.value);
             setPage(1);
@@ -252,6 +253,7 @@ export default function ReadinessWorkspace({
             setSort(event.target.value);
             setPage(1);
           }}
+          sx={{ minWidth: { xs: '100%', sm: 160 } }}
         >
           <MenuItem value="name">{t('Cluster name')}</MenuItem>
           <MenuItem value="region">{t('Region')}</MenuItem>
