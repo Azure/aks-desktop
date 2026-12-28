@@ -583,6 +583,48 @@ test("coalesces repeated stream failures while cleaning partial output", async (
   assert.equal(fs.existsSync(outputPath), false);
 });
 
+test("forwards partial download cleanup failures", async (t) => {
+  const tempDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "aks-download-cleanup-error-")
+  );
+  tempDirs.push(tempDir);
+  const request = Object.assign(new EventEmitter(), {
+    setTimeout() {
+      return request;
+    },
+    destroy() {
+      return request;
+    }
+  });
+  const response = Object.assign(new PassThrough(), {
+    statusCode: 200,
+    headers: {}
+  });
+  t.mock.method(nodeHttps, "get", (_url, callback) => {
+    queueMicrotask(() => {
+      callback(response);
+      request.emit("error", new Error("stream failure"));
+    });
+    return request;
+  });
+  const outputPath = path.join(tempDir, "partial.bin");
+  const cleanupError = Object.assign(new Error("partial download is locked"), {
+    code: "EPERM"
+  });
+  const remove = fs.rmSync;
+  let removalAttempts = 0;
+  t.mock.method(nodeFs, "rmSync", (target, options) => {
+    if (target === outputPath && ++removalAttempts > 1) throw cleanupError;
+    return remove(target, options);
+  });
+
+  await assert.rejects(
+    downloadFile("https://example.test/partial", outputPath, { attempts: 1 }),
+    (error) => error === cleanupError
+  );
+  assert.equal(removalAttempts, 2);
+});
+
 test("closes HTTP transfers after destination stream errors", async (t) => {
   const tempDir = fs.mkdtempSync(
     path.join(os.tmpdir(), "aks-destination-error-")

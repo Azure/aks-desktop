@@ -198,10 +198,11 @@ async function downloadFileOnce(
         file.destroy();
         void finished(file, { cleanup: true })
           .catch(() => undefined)
-          .finally(() => {
+          .then(() => {
             fs.rmSync(outputPath, { force: true });
             reject(error);
-          });
+          })
+          .catch(reject);
       };
       failRequest = fail;
       file.on("error", fail);
