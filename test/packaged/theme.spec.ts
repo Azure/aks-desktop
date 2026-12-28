@@ -413,13 +413,20 @@ test("exposes the AKS marker while the proxy capability remains protected", asyn
   if (!applicationProcessForExit) {
     throw new Error("Packaged application process is unavailable");
   }
+  const application = app;
   const exited = once(applicationProcessForExit, "exit");
-  void app.evaluate(({ app }) => app.exit(0)).catch(() => undefined);
+  await terminateProcessTree(applicationProcessForExit);
   await withTimeout(
     exited,
     10_000,
-    "the security probe application to exit",
+    "the security probe application process to exit",
   );
+  await withTimeout(
+    application.close(),
+    RELEASE_TIMEOUT_MS,
+    "Playwright to release the security probe application",
+  );
+  applicationProcess = undefined;
 });
 
 test("preserves an explicit user theme across disable, re-enable and app restart", async () => {

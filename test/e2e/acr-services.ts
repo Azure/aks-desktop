@@ -151,7 +151,9 @@ export const command: Command = (binary, args, input) =>
     if (process.platform === 'win32' && binary === 'az') {
       const deadline = Date.now() + 60_000;
       const system32 = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
-      let executable = resolveWindowsExecutable(binary, env);
+      let executable = process.env.SystemRoot
+        ? resolveWindowsExecutable(binary, env)
+        : undefined;
       if (!executable) {
         const lookup = spawnSync(path.win32.join(system32, 'where.exe'), [binary], {
           env,
