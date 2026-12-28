@@ -92,6 +92,10 @@ open Headlamp PRs above and cover host compatibility, app build/typecheck
 support, install isolation, and theme behavior. Remove each patch after its
 upstream PR merges and the pinned source advances past that merge.
 
+Do not assign local pseudo-numbers to Headlamp changes. Open an upstream
+Headlamp PR first, name the carried file after that PR number, and list the PR
+in the consuming change so reviewers can follow its merge state.
+
 ### Update the Headlamp commit
 
 Use a clean Headlamp checkout at the commit to adopt:
