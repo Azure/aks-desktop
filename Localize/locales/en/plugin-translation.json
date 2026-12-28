@@ -711,6 +711,7 @@
   "Project name is available": "Project name is available",
   "Project name must contain only lowercase letters, numbers, and hyphens (no spaces)": "Project name must contain only lowercase letters, numbers, and hyphens (no spaces)",
   "Project Status": "Project Status",
+  "Projects": "Projects",
   "Pull request created. Merge it to start the deployment.": "Pull request created. Merge it to start the deployment.",
   "Pull requests": "Pull requests",
   "Push agent config files": "Push agent config files",

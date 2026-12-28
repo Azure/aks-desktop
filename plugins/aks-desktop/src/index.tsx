@@ -47,6 +47,7 @@ import PreviewFeaturesSettings from './components/PluginSettings/PreviewFeatures
 import { previewFeaturesStore } from './components/PluginSettings/previewFeaturesStore';
 import TelemetrySettings from './components/PluginSettings/TelemetrySettings';
 import { isTelemetryEnabled } from './components/PluginSettings/telemetrySettingsStore';
+import { registerProjectsSidebar } from './components/Projects/navigation';
 import ScalingCard from './components/Scaling/ScalingCard';
 import ScalingTab from './components/Scaling/ScalingTab';
 import TelemetryBoot from './components/TelemetryBoot';
@@ -90,6 +91,7 @@ function ConfigurePipelineHeaderAction(
 // add azure related components only if running as app
 if (Headlamp.isRunningAsApp()) {
   registerUpgradeInsights();
+  registerProjectsSidebar();
   setTelemetryEnabled(isTelemetryEnabled());
 
   // Give direct producers the same live predicate the Redux bridge gets, so
