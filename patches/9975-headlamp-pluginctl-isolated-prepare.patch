@@ -1,4 +1,4 @@
-From 128436acd7fd1b7db1869fcbe9b6923e5bfcde2c Mon Sep 17 00:00:00 2001
+From aca22473bf2348d9d982fe598c45e08858e0c3f1 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
 Date: Mon, 28 Dec 2026 12:19:23 -0500
 Subject: [PATCH] app: Use pluginctl local TypeScript during prepare
@@ -6,23 +6,23 @@ MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-Why: Parent-workspace TypeScript resolution can compile the local pluginctl
-dependency with an incompatible compiler during package preparation.
+Why: Parent-workspace resolution can compile pluginctl with an incompatible
+TypeScript version during package preparation.
 
-What: Resolve pluginctl's compiler from its own `node_modules`, approve only
-Electron lifecycle execution, and extract the prepare command for testing.
+What: Resolve TypeScript from pluginctl's own `node_modules`, approve only
+Electron lifecycle execution, and extract the prepare command for tests.
 
-Design: Keep the helper package-local, skip cleanly when no compiler exists,
-and propagate real compiler failures without a success-shaped fallback.
+Design: Skip when no local compiler exists and propagate actual compiler
+failures without a success-shaped fallback.
 
-Downstream: Consumers install pluginctl with its reviewed compiler while the
-desktop app keeps only the required Electron lifecycle permission.
+Downstream: Consumers use pluginctl's reviewed compiler while the desktop
+app keeps only the required Electron lifecycle permission.
 
-Compatibility: Normal builds use the same compiler version; missing local
-compilers retain the existing no-op behavior.
+Compatibility: Normal builds use the same compiler. Missing local compilers
+retain the existing no-op behavior.
 
-Validation: Four prepare-script tests, pluginctl tests on Node 22, app
-package tests, and app TypeScript checks passed.
+Validation: Four prepare tests, pluginctl tests on Node 22, app package
+tests, and app TypeScript checks passed.
 
 Signed-off-by: René Dudfield <renedudfield@microsoft.com>
 ---

@@ -1,4 +1,4 @@
-From d3434b518e8239be5a35ce19fae4686c23ea736a Mon Sep 17 00:00:00 2001
+From 2e7cdb05b8ad20ed7de131fd3b7e9e362529aac0 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
 Date: Mon, 28 Dec 2026 12:18:10 -0500
 Subject: [PATCH] frontend: Clear themes removed with plugins
@@ -6,23 +6,22 @@ MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-Why: A plugin-provided automatic theme can be retained after that plugin is
+Why: A plugin-provided automatic theme can survive after that plugin is
 disabled, leaving the renderer and splash cache pointed at a missing theme.
 
-What: Validate both active and automatic themes, clear the splash cache when
-the active theme is missing, and add reducer and hook regressions.
+What: Validate active and automatic themes, clear stale splash cache data,
+and add reducer and hook regressions for fallback and no-op paths.
 
 Design: Reuse existing automatic-theme storage and the normal fallback
-resolver rather than adding a new plugin-disable lifecycle.
+resolver rather than adding a plugin-disable lifecycle.
 
 Downstream: Branded Headlamp consumers fall back to an available configured
 theme after plugin removal without keeping stale cached colors.
 
-Compatibility: Existing registered themes and preferences are unchanged.
-Only missing plugin themes take the fallback path.
+Compatibility: Registered themes and preferences are unchanged. Only a
+missing plugin theme takes the fallback path.
 
-Validation: `npm --prefix frontend test -- --run
-src/components/App/themeSlice.test.tsx` passed 33 tests.
+Validation: Theme slice tests passed 33 cases.
 
 Signed-off-by: René Dudfield <renedudfield@microsoft.com>
 ---
