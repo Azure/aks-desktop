@@ -1,18 +1,24 @@
-From 6342870ee22cab9f33c9bf8b4915d38e111fa5dc Mon Sep 17 00:00:00 2001
+From a3dffa671ac1e2703af62fa6d5661833523b5005 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
-Date: Wed, 16 Dec 2026 10:30:25 -0500
-Subject: [PATCH] app: Avoid hoisted TypeScript in pluginctl prepare
+Date: Mon, 28 Dec 2026 12:19:23 -0500
+Subject: [PATCH] app: Use pluginctl local TypeScript during prepare
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
+Resolve the compiler from pluginctl node_modules so a parent workspace TypeScript cannot build the local dependency during prepare. Approve only Electron lifecycle execution for the desktop app install.
+
+Signed-off-by: René Dudfield <renedudfield@microsoft.com>
 ---
  app/package.json               | 3 +++
  plugins/pluginctl/package.json | 2 +-
  2 files changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/app/package.json b/app/package.json
-index 15c7e216d..b49ca830f 100644
+index 7394306f1..9f3e2cae9 100644
 --- a/app/package.json
 +++ b/app/package.json
-@@ -258,6 +258,9 @@
+@@ -261,6 +261,9 @@
        }
      }
    },
@@ -23,7 +29,7 @@ index 15c7e216d..b49ca830f 100644
      "dmg-license": "^1.0.11"
    }
 diff --git a/plugins/pluginctl/package.json b/plugins/pluginctl/package.json
-index 587e6144a..eb0f66869 100644
+index 4a7af25dd..81d0de035 100644
 --- a/plugins/pluginctl/package.json
 +++ b/plugins/pluginctl/package.json
 @@ -17,7 +17,7 @@

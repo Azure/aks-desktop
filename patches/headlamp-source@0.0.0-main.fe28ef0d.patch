@@ -1,3 +1,19 @@
+diff --git a/source/app/electron/preload.test.ts b/source/app/electron/preload.test.ts
+index 4d9acd668ee484eb54c8462dc10965fbfe64a161..1676cb5617513353b8dba90441c5531dfffa7d5a 100644
+--- a/source/app/electron/preload.test.ts
++++ b/source/app/electron/preload.test.ts
+@@ -59,6 +59,11 @@ describe('desktop preload API', () => {
+     expect(desktopApi.platform).toBe(process.platform);
+   });
+ 
++  it('exposes the AKS compatibility marker without invoking IPC', () => {
++    expect(desktopApi.registerAKSCluster()).toBeUndefined();
++    expect(electronMocks.invoke).not.toHaveBeenCalled();
++  });
++
+   it('registers an AKS cluster through a dedicated IPC request', async () => {
+     electronMocks.invoke.mockResolvedValue({ success: true, message: 'registered' });
+ 
 diff --git a/source/app/electron/preload.ts b/source/app/electron/preload.ts
 index 623d9a70e4b4d476f7a3b58a02d05011c6c09325..003ae8a9be42fa0aee1a0d36625cc710c923621b 100644
 --- a/source/app/electron/preload.ts
@@ -58,6 +74,29 @@ index 0000000000000000000000000000000000000000..3a30dc7caca623cec9a94a3769f3c432
 + * @returns Coverage plugin consumed by the desktop build.
 + */
 +export function createCoveragePlugin(): unknown;
+diff --git a/source/frontend/src/components/App/themeSlice.test.tsx b/source/frontend/src/components/App/themeSlice.test.tsx
+index 287a48d5f0bebafb735eb4717866ad8648027d47..3333430c592c1ea6b1b17f150e1560a3049f91c5 100644
+--- a/source/frontend/src/components/App/themeSlice.test.tsx
++++ b/source/frontend/src/components/App/themeSlice.test.tsx
+@@ -240,6 +240,18 @@ describe('themeSlice', () => {
+       expect(actual.name).toEqual('Dark');
+     });
+ 
++    it('falls back when an automatic plugin theme is no longer registered', () => {
++      localStorage.setItem(AUTOMATIC_THEME_PREFERENCE_KEY, 'Removed Plugin Theme');
++      localStorage.setItem(PREFERRED_LIGHT_THEME_KEY, 'Lights Out');
++      localStorage.setItem(PREFERRED_DARK_THEME_KEY, 'Lights Out');
++      const state = { ...initialState, name: 'Light' };
++
++      const actual = themeReducer(state, ensureValidThemeName());
++
++      expect(actual.name).toEqual('Lights Out');
++      expect(localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY)).toEqual('Lights Out');
++    });
++
+     it('applies a dropdown choice made after a plugin default is applied', () => {
+       const configuredState = themeReducer(initialState, applyBackendThemeConfig(configured));
+       const withDefault = themeReducer(configuredState, setPluginDefaultTheme('product'));
 diff --git a/source/frontend/src/components/App/themeSlice.ts b/source/frontend/src/components/App/themeSlice.ts
 index 2baad64959466e6cca470bbecf7692b880fa9033..43c7df00ea661aed7699d8a440cd3d9c2d05a149 100644
 --- a/source/frontend/src/components/App/themeSlice.ts

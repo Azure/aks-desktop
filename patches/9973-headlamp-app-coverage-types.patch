@@ -1,8 +1,14 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: AKS Desktop
-Date: Wed, 16 Dec 2026 18:30:00 +0000
-Subject: [PATCH] app: Declare desktop coverage helper exports
+From 6374b7429af36d08a9285063456b1b5cc785f4f0 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
+Date: Mon, 28 Dec 2026 12:19:23 -0500
+Subject: [PATCH] app: Declare desktop coverage helper types
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
+Describe the CommonJS coverage helper exports consumed by the desktop build so isolated TypeScript checks have an explicit module contract.
+
+Signed-off-by: René Dudfield <renedudfield@microsoft.com>
 ---
  app/scripts/coverage.d.ts | 27 +++++++++++++++++++++++++++
  1 file changed, 27 insertions(+)
@@ -10,7 +16,7 @@ Subject: [PATCH] app: Declare desktop coverage helper exports
 
 diff --git a/app/scripts/coverage.d.ts b/app/scripts/coverage.d.ts
 new file mode 100644
-index 0000000000000..e2ef9d5a1d2b0
+index 000000000..3a30dc7ca
 --- /dev/null
 +++ b/app/scripts/coverage.d.ts
 @@ -0,0 +1,27 @@

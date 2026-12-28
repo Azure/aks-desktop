@@ -1,0 +1,88 @@
+From 0502d7fc1a303877c2c98cf3d95a58a1b9acc876 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
+Date: Mon, 28 Dec 2026 12:18:10 -0500
+Subject: [PATCH] frontend: Clear themes removed with plugins
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Stop using cached plugin themes after their plugin is disabled, and add regression coverage for a missing automatic theme. Fall back to an available configured theme instead of restoring a stale cache entry.
+
+Signed-off-by: René Dudfield <renedudfield@microsoft.com>
+---
+ .../src/components/App/themeSlice.test.tsx    | 12 +++++++++++
+ frontend/src/components/App/themeSlice.ts     | 21 +++++--------------
+ 2 files changed, 17 insertions(+), 16 deletions(-)
+
+diff --git a/frontend/src/components/App/themeSlice.test.tsx b/frontend/src/components/App/themeSlice.test.tsx
+index 287a48d5f..3333430c5 100644
+--- a/frontend/src/components/App/themeSlice.test.tsx
++++ b/frontend/src/components/App/themeSlice.test.tsx
+@@ -240,6 +240,18 @@ describe('themeSlice', () => {
+       expect(actual.name).toEqual('Dark');
+     });
+ 
++    it('falls back when an automatic plugin theme is no longer registered', () => {
++      localStorage.setItem(AUTOMATIC_THEME_PREFERENCE_KEY, 'Removed Plugin Theme');
++      localStorage.setItem(PREFERRED_LIGHT_THEME_KEY, 'Lights Out');
++      localStorage.setItem(PREFERRED_DARK_THEME_KEY, 'Lights Out');
++      const state = { ...initialState, name: 'Light' };
++
++      const actual = themeReducer(state, ensureValidThemeName());
++
++      expect(actual.name).toEqual('Lights Out');
++      expect(localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY)).toEqual('Lights Out');
++    });
++
+     it('applies a dropdown choice made after a plugin default is applied', () => {
+       const configuredState = themeReducer(initialState, applyBackendThemeConfig(configured));
+       const withDefault = themeReducer(configuredState, setPluginDefaultTheme('product'));
+diff --git a/frontend/src/components/App/themeSlice.ts b/frontend/src/components/App/themeSlice.ts
+index 2baad6495..43c7df00e 100644
+--- a/frontend/src/components/App/themeSlice.ts
++++ b/frontend/src/components/App/themeSlice.ts
+@@ -18,6 +18,7 @@ import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+ import { useSelector } from 'react-redux';
+ import { AppTheme } from '../../lib/AppTheme';
+ import {
++  AUTOMATIC_THEME_PREFERENCE_KEY,
+   clearSystemTheme,
+   getThemeName,
+   getUserSelectedThemeName,
+@@ -133,7 +134,9 @@ const themeSlice = createSlice({
+     /** Checks if the selected theme name doesn't exist anymore and sets a fallback */
+     ensureValidThemeName(state) {
+       const existingTheme = state.appThemes.find(it => it.name === state.name);
+-      if (!existingTheme) {
++      const automaticTheme = localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY);
++      const automaticThemeExists = state.appThemes.some(it => it.name === automaticTheme);
++      if (!existingTheme || (automaticTheme && !automaticThemeExists)) {
+         // Remove cached theme name so that getThemeName returns theme that
+         // preferred by OS and not the cached name
+         setAppTheme('');
+@@ -193,24 +196,10 @@ export const useCurrentAppTheme = () => {
+   }
+   const allThemes = useAppThemes();
+ 
+-  let currentTheme = allThemes.find(it => it.name === themeName);
++  const currentTheme = allThemes.find(it => it.name === themeName);
+ 
+   if (currentTheme) {
+     localStorage.setItem(currentThemeCacheKey, JSON.stringify(currentTheme));
+-  } else {
+-    // Try to load cached theme
+-    const cachedThemeRaw = localStorage.getItem(currentThemeCacheKey);
+-    if (cachedThemeRaw) {
+-      try {
+-        const cachedTheme = JSON.parse(cachedThemeRaw) as AppTheme | undefined;
+-
+-        if (cachedTheme && cachedTheme?.name === themeName) {
+-          currentTheme = cachedTheme;
+-        }
+-      } catch (e) {
+-        console.debug('Failed to parse cached theme from localStorage:', e);
+-      }
+-    }
+   }
+ 
+   return currentTheme ?? defaultAppThemes[0];

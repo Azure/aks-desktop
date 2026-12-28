@@ -75,10 +75,10 @@ The current stack is pinned to Headlamp main, including merged PR #7505, at
 
 | Patch | Upstream source | Carried revision |
 | --- | --- | --- |
-| `0080` | AKS Desktop compatibility marker | Downstream-only; context rebased for series order |
-| `0081` | Headlamp pluginctl install isolation | Downstream-only; prevents a hoisted parent TypeScript from building the local file dependency |
-| `0082` | Headlamp app coverage declarations | Downstream-only; keeps the isolated desktop `tsc` check explicit about the CommonJS helper API |
-| `0083` | Headlamp disabled-plugin theme fallback | Downstream-only; prevents a cached theme from surviving after its plugin is disabled |
+| `9972` | [Disabled-plugin theme fallback, PR #9972](https://github.com/kubernetes-sigs/headlamp/pull/9972) | Prevents a cached theme from surviving after its plugin is disabled |
+| `9973` | [Desktop coverage declarations, PR #9973](https://github.com/kubernetes-sigs/headlamp/pull/9973) | Keeps the isolated desktop `tsc` check explicit about the CommonJS helper API |
+| `9974` | [AKS Desktop compatibility marker, PR #9974](https://github.com/kubernetes-sigs/headlamp/pull/9974) | Preserves the inert host marker used to identify AKS Desktop |
+| `9975` | [Pluginctl install isolation, PR #9975](https://github.com/kubernetes-sigs/headlamp/pull/9975) | Prevents a hoisted parent TypeScript from building the local file dependency |
 
 The former carried patches `5681`, `7505`, `7605`, `7683`, `8025`, `8095`,
 `8147`, `8265`, `8329`, `8354`, `8518`, `8519`, `8822`, and `8823` are included
@@ -87,9 +87,10 @@ patch refresh or removal in its own commit, followed by the source pin,
 generated aggregate, metadata, and integration-test updates.
 
 PR #7505 is now included in the pinned Headlamp main source rather than carried
-as a patch. Refresh the main pin as needed. The remaining downstream patches
-cover AKS compatibility, app build/typecheck support, install isolation, and
-theme behavior.
+as a patch. Refresh the main pin as needed. The remaining patches track the
+open Headlamp PRs above and cover host compatibility, app build/typecheck
+support, install isolation, and theme behavior. Remove each patch after its
+upstream PR merges and the pinned source advances past that merge.
 
 ### Update the Headlamp commit
 
