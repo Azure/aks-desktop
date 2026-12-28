@@ -1,7 +1,7 @@
 From 92a4215fdd71cfadfac41e989d201b39227041c2 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
 Date: Mon, 28 Dec 2026 12:19:23 -0500
-Subject: [PATCH] app: Preserve AKS Desktop host marker
+Subject: [PATCH] app: Preserve legacy downstream host marker
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

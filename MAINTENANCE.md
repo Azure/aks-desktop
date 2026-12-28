@@ -77,8 +77,8 @@ The current stack is pinned to Headlamp main, including merged PR #7505, at
 | --- | --- | --- |
 | `9972` | [Disabled-plugin theme fallback, PR #9972](https://github.com/kubernetes-sigs/headlamp/pull/9972) | Prevents a cached theme from surviving after its plugin is disabled |
 | `9973` | [Desktop coverage declarations, PR #9973](https://github.com/kubernetes-sigs/headlamp/pull/9973) | Keeps the isolated desktop `tsc` check explicit about the CommonJS helper API |
-| `9974` | [AKS Desktop compatibility marker, PR #9974](https://github.com/kubernetes-sigs/headlamp/pull/9974) | Preserves the inert host marker used to identify AKS Desktop |
 | `9975` | [Pluginctl install isolation, PR #9975](https://github.com/kubernetes-sigs/headlamp/pull/9975) | Prevents a hoisted parent TypeScript from building the local file dependency |
+| `1832` | [AI Assistant product identity, PR #1832](https://github.com/headlamp-k8s/plugins/pull/1832) | Temporary legacy host marker for the currently released AI Assistant; remove after that PR ships and use the Headlamp product identity API |
 
 The former carried patches `5681`, `7505`, `7605`, `7683`, `8025`, `8095`,
 `8147`, `8265`, `8329`, `8354`, `8518`, `8519`, `8822`, and `8823` are included
@@ -98,6 +98,8 @@ in the consuming change so reviewers can follow its merge state. The consuming
 PR description must link every carried Headlamp PR.
 Export the carried file from the upstream PR commit range so its regression
 tests and commit metadata travel with the product change.
+The temporary legacy marker is tracked by the AI Assistant plugin PR that
+removes the need for the marker; it is not proposed as a Headlamp API.
 
 ### Update the Headlamp commit
 
