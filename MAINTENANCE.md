@@ -96,6 +96,8 @@ Do not assign local pseudo-numbers to Headlamp changes. Open an upstream
 Headlamp PR first, name the carried file after that PR number, and list the PR
 in the consuming change so reviewers can follow its merge state. The consuming
 PR description must link every carried Headlamp PR.
+Export the carried file from the upstream PR commit range so its regression
+tests and commit metadata travel with the product change.
 
 ### Update the Headlamp commit
 
