@@ -203,6 +203,200 @@ index 623d9a70e4b4d476f7a3b58a02d05011c6c09325..003ae8a9be42fa0aee1a0d36625cc710
    send: (channel: string, data: unknown) => {
      // allowed channels
      const validChannels = [
+diff --git a/source/app/electron/runCmd.test.ts b/source/app/electron/runCmd.test.ts
+index 372d30de452dceef226e6ff3bb404c69cd64d78d..f6ae766a4b1828f3558b481512e4c5c264962feb 100644
+--- a/source/app/electron/runCmd.test.ts
++++ b/source/app/electron/runCmd.test.ts
+@@ -1133,6 +1133,69 @@ describe('handleRunCommand', () => {
+     expect(sentMessages.at(-1)).toEqual(['command-exit', 'test-id', 0]);
+   });
+ 
++  // Electron shows a blocking error dialog for uncaught exceptions, so a command
++  // finishing while the app quits would otherwise keep the app open.
++  it('ignores command events after the requesting window closes', async () => {
++    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
++    let closed = false;
++    fakeEvent.sender.isDestroyed = () => closed;
++    fakeEvent.sender.send.mockImplementation((...message: [string, ...unknown[]]) => {
++      if (closed) {
++        throw new TypeError('Object has been destroyed');
++      }
++      sentMessages.push(message);
++    });
++
++    await handleRunCommand(
++      fakeEvent,
++      {
++        id: 'test-id',
++        command: 'gh',
++        args: ['auth', 'token'],
++        options: {},
++        permissionSecrets: { 'runCmd-gh': 99 },
++      },
++      { id: 1 } as any,
++      { 'runCmd-gh': 99 }
++    );
++
++    childEmitter.stdout.emit('data', 'output');
++    closed = true;
++    expect(() => {
++      childEmitter.stdout.emit('data', 'late output');
++      childEmitter.stderr.emit('data', 'late warning');
++      childEmitter.emit('error', new Error('late error'));
++      childEmitter.emit('close', 0);
++    }).not.toThrow();
++    expect(sentMessages).toEqual([['command-stdout', 'test-id', 'output']]);
++    consoleError.mockRestore();
++  });
++
++  it('does not start a command whose window closes while it is prepared', async () => {
++    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
++    let closed = false;
++    getShellEnvironmentMock.mockImplementationOnce(async () => {
++      closed = true;
++      return shellEnvironment;
++    });
++
++    await handleRunCommand(
++      fakeEvent,
++      {
++        id: 'test-id',
++        command: 'gh',
++        args: ['auth', 'token'],
++        options: {},
++        permissionSecrets: { 'runCmd-gh': 99 },
++      },
++      { isDestroyed: () => closed } as any,
++      { 'runCmd-gh': 99 }
++    );
++
++    expect(spawnMock).not.toHaveBeenCalled();
++    consoleError.mockRestore();
++  });
++
+   it.each([
+     ['missing window', { id: 'test-id' }, null, { 'runCmd-gh': 99 }, -1],
+     [
+diff --git a/source/app/electron/runCmd.ts b/source/app/electron/runCmd.ts
+index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704beb260775 100644
+--- a/source/app/electron/runCmd.ts
++++ b/source/app/electron/runCmd.ts
+@@ -973,6 +973,25 @@ function getPluginsScriptPath(
+   return path.join(devPlugins, scriptName);
+ }
+ 
++/**
++ * Sends a command event unless the window that requested the command has closed.
++ *
++ * @param event - The event that requested the command.
++ * @param channel - Channel that reports command output or completion.
++ * @param commandId - Identifier of the command being reported.
++ * @param payload - Output text or exit code.
++ */
++function sendCommandEvent(
++  event: IpcMainEvent,
++  channel: 'command-stdout' | 'command-stderr' | 'command-exit',
++  commandId: string,
++  payload: string | number | null
++) {
++  if (!event.sender.isDestroyed?.()) {
++    event.sender.send(channel, commandId, payload);
++  }
++}
++
+ /**
+  * Handles 'run-command' events from the renderer process.
+  *
+@@ -1001,7 +1020,7 @@ export async function handleRunCommand(
+   const commandId = typeof eventData?.id === 'string' ? eventData.id : undefined;
+   const sendRejectedExit = (exitCode = -1) => {
+     if (commandId) {
+-      event.sender.send('command-exit', commandId, exitCode);
++      sendCommandEvent(event, 'command-exit', commandId, exitCode);
+     }
+   };
+ 
+@@ -1113,7 +1132,8 @@ export async function handleRunCommand(
+     }
+     if (!prepared.ok) {
+       console.error('Plugin script unavailable', commandFailureContext(prepared.reason));
+-      event.sender.send(
++      sendCommandEvent(
++        event,
+         'command-stderr',
+         commandData.id,
+         'Plugin installation provenance is missing or invalid. Reinstall the plugin.'
+@@ -1186,7 +1206,8 @@ export async function handleRunCommand(
+     if (failureReason) {
+       console.error('Plugin executable unavailable', commandFailureContext(failureReason));
+       if (failureReason === 'missing-receipt') {
+-        event.sender.send(
++        sendCommandEvent(
++          event,
+           'command-stderr',
+           commandData.id,
+           'Plugin executable integrity metadata is missing. Update or reinstall the plugin.'
+@@ -1196,14 +1217,17 @@ export async function handleRunCommand(
+       return;
+     }
+   }
++  // Preparing a command can take seconds, so its window may have closed or its
++  // capability may have been revoked since the request.
+   if (
+-    commandData.capability &&
+-    (capabilityRegistry.get(commandData.capability) !== registeredCapability ||
+-      registeredCapability?.webContentsId !== event.sender.id ||
+-      !isFromTrustedMainFrame())
++    mainWindow.isDestroyed?.() ||
++    (commandData.capability &&
++      (capabilityRegistry.get(commandData.capability) !== registeredCapability ||
++        registeredCapability?.webContentsId !== event.sender.id ||
++        !isFromTrustedMainFrame()))
+   ) {
+     removePreparedFiles();
+-    console.error('Command capability was revoked before process creation');
++    console.error('Command was revoked before process creation');
+     sendRejectedExit(-2);
+     return;
+   }
+@@ -1239,17 +1263,17 @@ export async function handleRunCommand(
+     removePreparedFiles();
+     const message = error instanceof Error ? error.message : String(error);
+     console.error('Failed to spawn command', commandFailureContext(spawnFailureReason(error)));
+-    event.sender.send('command-stderr', commandData.id, message);
+-    event.sender.send('command-exit', commandData.id, -1);
++    sendCommandEvent(event, 'command-stderr', commandData.id, message);
++    sendCommandEvent(event, 'command-exit', commandData.id, -1);
+     return;
+   }
+ 
+   child.stdout.on('data', (data: string | Buffer) => {
+-    event.sender.send('command-stdout', commandData.id, data.toString());
++    sendCommandEvent(event, 'command-stdout', commandData.id, data.toString());
+   });
+ 
+   child.stderr.on('data', (data: string | Buffer) => {
+-    event.sender.send('command-stderr', commandData.id, data.toString());
++    sendCommandEvent(event, 'command-stderr', commandData.id, data.toString());
+   });
+ 
+   let terminalEventSent = false;
+@@ -1258,13 +1282,13 @@ export async function handleRunCommand(
+       return;
+     }
+     terminalEventSent = true;
+-    event.sender.send('command-exit', commandData.id, code);
++    sendCommandEvent(event, 'command-exit', commandData.id, code);
+   };
+ 
+   child.on('error', (err: Error) => {
+     removePreparedFiles();
+     console.error('Command process error', commandFailureContext(spawnFailureReason(err)));
+-    event.sender.send('command-stderr', commandData.id, err.message);
++    sendCommandEvent(event, 'command-stderr', commandData.id, err.message);
+     sendTerminalEvent(-1);
+   });
+ 
 diff --git a/source/app/package.json b/source/app/package.json
 index bdcec5427b09cf22faa2a6e55d38c44ee9fc533c..1eb53b8b9a4a6751c1734f405e24821f2ebc6664 100644
 --- a/source/app/package.json
