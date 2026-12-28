@@ -17,6 +17,12 @@ When a release includes signed checksums, follow
 [Verifying release downloads](docs/verify-releases.md) to authenticate the
 manifest and check your download.
 
+AKS desktop checks GitHub for a newer release each time it starts and shows a
+notice when there is one. After an upgrade, it also shows the release notes once.
+To turn both off, set the `HEADLAMP_CHECK_FOR_UPDATES` environment variable to
+`false`. The bell icon in the notice also turns both off, but the app has no
+setting to turn them back on.
+
 ## Development
 
 ### Upgrade Insights preview

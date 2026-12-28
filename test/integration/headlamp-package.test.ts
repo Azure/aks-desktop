@@ -336,6 +336,46 @@ test("AKS supplies GitHub OAuth identity through its generated product manifest"
   }
 });
 
+test("AKS desktop checks its own releases unless the environment disables it", (context) => {
+  const { createProductTemplate } = require(
+    path.join(PACKAGE_DIR, "src", "lib", "product-manifest.ts"),
+  );
+  const { readProductMetadata } = require(
+    path.join(HEADLAMP_SOURCE_DIR, "app", "scripts", "product-metadata.ts"),
+  );
+  const { shouldCheckForAppUpdates } = require(
+    path.join(
+      HEADLAMP_SOURCE_DIR,
+      "app",
+      "electron",
+      "shouldCheckForAppUpdates.ts",
+    ),
+  );
+  const manifest = createProductTemplate(rootManifest, "linux");
+  assert.equal(
+    readProductMetadata(manifest).releaseRepository,
+    "Azure/aks-desktop",
+  );
+  // The installed host must validate this field; otherwise it ignores it and
+  // offers Headlamp releases to AKS desktop users.
+  assert.throws(
+    () => readProductMetadata({ product: { releaseRepository: "Azure" } }),
+    /product\.releaseRepository/,
+  );
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "aks-update-check-"));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const manifestPath = path.join(directory, "app-build-manifest.json");
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.equal(shouldCheckForAppUpdates(manifestPath, {}), true);
+  assert.equal(
+    shouldCheckForAppUpdates(manifestPath, {
+      HEADLAMP_CHECK_FOR_UPDATES: "false",
+    }),
+    false,
+  );
+});
+
 test("the installed host provides the GitHub sign-in, callback and refresh bridge", () => {
   const electronFile = (name: string) =>
     fs.readFileSync(

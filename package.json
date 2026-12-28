@@ -182,6 +182,7 @@
       "appId": "com.microsoft.aksdesktop",
       "artifactName": "aks-desktop-${version}-${os}-${arch}.${ext}",
       "trayIcon": "assets/aks-desktop-tray.png",
+      "releaseRepository": "Azure/aks-desktop",
       "errorReporting": {
         "githubIssueUrl": "https://github.com/Azure/aks-desktop/issues/new?labels=bug",
         "buttonLabel": "Contact us"
@@ -217,7 +218,6 @@
         }
       ]
     },
-    "checkForUpdates": false,
     "legalDocuments": [
       {
         "id": "license",

@@ -134,8 +134,14 @@ test('selects the next port when the preferred frontend port is occupied', async
 
 test('shares the selected frontend port with Vite and Electron', () => {
   assert.deepEqual(developmentEnvironment(3001, { EXISTING: 'value' }), {
+    HEADLAMP_CHECK_FOR_UPDATES: 'false',
     EXISTING: 'value',
     ELECTRON_START_URL: 'http://localhost:3001',
     HEADLAMP_FRONTEND_PORT: '3001',
   });
+});
+
+test('lets developers turn update checks back on', () => {
+  const environment = developmentEnvironment(3001, { HEADLAMP_CHECK_FOR_UPDATES: 'true' });
+  assert.equal(environment.HEADLAMP_CHECK_FOR_UPDATES, 'true');
 });

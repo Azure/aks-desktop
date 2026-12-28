@@ -98,9 +98,10 @@ not copied into the generated runtime manifest.
 | `product.productName` | Yes | User-visible product name. |
 | `product.appId` | By desktop build | Application identifier used by Electron packaging. |
 | `product.artifactName` | By desktop build | Artifact filename template. Electron builder substitutions such as `${version}`, `${os}`, `${arch}`, and `${ext}` are supported. |
+| `product.releaseRepository` | With update checks | GitHub `owner/name` repository whose `v<version>` releases drive update notices and release notes. Omitting it uses Headlamp's releases. |
 | `product.errorReporting` | No | Crash-report action configuration. `githubIssueUrl` is the full GitHub issue creation URL and may include query parameters such as `labels`; optional `buttonLabel` replaces Headlamp's translated default. |
 | `product.protocols` | No | Protocol registration metadata. `name` is the display name and `schemes` lists handled URI schemes. |
-| `checkForUpdates` | No | Whether the packaged application checks for updates. |
+| `checkForUpdates` | No | Whether the packaged application checks for updates. Defaults to on, and off in development. Setting it overrides the `HEADLAMP_CHECK_FOR_UPDATES` environment variable. |
 | `legalDocuments` | No | Legal document descriptors. Each entry has an `id`, display `title`, and packaged `file` name. |
 | `platforms` | By desktop build | Per-platform packaging metadata. `linux`, `mac`, and `win` may define `executableName`; `mac` may also define `appId`. |
 | `runCommands` | No | Reviewed command grants for exact plugin identities and inventories. `commands` (or `commandSets`) authorizes execution. A separate optional `approvedCommands` list supplies default consent for development or shipped plugins only; requests must match both lists to skip the prompt, and saved denials still apply. Empty approval arguments match only no-argument invocations. |
