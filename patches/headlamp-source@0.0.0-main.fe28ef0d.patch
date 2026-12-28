@@ -1,3 +1,15 @@
+diff --git a/source/app/electron/package.test.ts b/source/app/electron/package.test.ts
+index 8a083679544572f56541a4a4dbc465b6e8cec81f..7fa77aaf3c731574fa42a760add893b98eaf5932 100644
+--- a/source/app/electron/package.test.ts
++++ b/source/app/electron/package.test.ts
+@@ -89,6 +89,7 @@ describe('desktop package configuration', () => {
+     }
+     expect(lockedElectron.hasInstallScript).toBeUndefined();
+     expect(packageJson.devDependencies.electron).toBe(`^${lockedElectron.version}`);
++    expect(packageJson.allowScripts).toEqual({ electron: true });
+   });
+ 
+   it('has the Electron binary installed by its explicit install command', () => {
 diff --git a/source/app/electron/preload.test.ts b/source/app/electron/preload.test.ts
 index 4d9acd668ee484eb54c8462dc10965fbfe64a161..1676cb5617513353b8dba90441c5531dfffa7d5a 100644
 --- a/source/app/electron/preload.test.ts
@@ -75,13 +87,50 @@ index 0000000000000000000000000000000000000000..3a30dc7caca623cec9a94a3769f3c432
 + */
 +export function createCoveragePlugin(): unknown;
 diff --git a/source/frontend/src/components/App/themeSlice.test.tsx b/source/frontend/src/components/App/themeSlice.test.tsx
-index 287a48d5f0bebafb735eb4717866ad8648027d47..3333430c592c1ea6b1b17f150e1560a3049f91c5 100644
+index 287a48d5f0bebafb735eb4717866ad8648027d47..afaa30921e044ed0073fb907d7a5dd5b48c2105b 100644
 --- a/source/frontend/src/components/App/themeSlice.test.tsx
 +++ b/source/frontend/src/components/App/themeSlice.test.tsx
-@@ -240,6 +240,18 @@ describe('themeSlice', () => {
+@@ -14,7 +14,10 @@
+  * limitations under the License.
+  */
+ 
++import { configureStore } from '@reduxjs/toolkit';
++import { renderHook } from '@testing-library/react';
+ import React from 'react';
++import { Provider } from 'react-redux';
+ import { vi } from 'vitest';
+ import {
+   AUTOMATIC_THEME_PREFERENCE_KEY,
+@@ -23,7 +26,7 @@ import {
+   PREFERRED_LIGHT_THEME_KEY,
+ } from '../../lib/themes';
+ import { AppLogoProps, AppLogoType } from './AppLogo';
+-import { darkTheme } from './defaultAppThemes';
++import defaultAppThemes, { darkTheme } from './defaultAppThemes';
+ import themeReducer, {
+   applyAdminTheme,
+   applyBackendThemeConfig,
+@@ -35,6 +38,7 @@ import themeReducer, {
+   setPluginDefaultTheme,
+   setTheme,
+   themeSlice,
++  useCurrentAppTheme,
+ } from './themeSlice';
+ 
+ describe('themeSlice', () => {
+@@ -240,6 +244,27 @@ describe('themeSlice', () => {
        expect(actual.name).toEqual('Dark');
      });
  
++    it('keeps a registered selected theme when no automatic theme is stored', () => {
++      const state = { ...initialState, name: 'Dark' };
++
++      const actual = themeReducer(state, ensureValidThemeName());
++
++      expect(actual).toBe(state);
++      expect(localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY)).toBeNull();
++    });
++
 +    it('falls back when an automatic plugin theme is no longer registered', () => {
 +      localStorage.setItem(AUTOMATIC_THEME_PREFERENCE_KEY, 'Removed Plugin Theme');
 +      localStorage.setItem(PREFERRED_LIGHT_THEME_KEY, 'Lights Out');
@@ -97,8 +146,43 @@ index 287a48d5f0bebafb735eb4717866ad8648027d47..3333430c592c1ea6b1b17f150e1560a3
      it('applies a dropdown choice made after a plugin default is applied', () => {
        const configuredState = themeReducer(initialState, applyBackendThemeConfig(configured));
        const withDefault = themeReducer(configuredState, setPluginDefaultTheme('product'));
+@@ -293,6 +318,34 @@ describe('themeSlice', () => {
+     });
+   });
+ 
++  describe('useCurrentAppTheme', () => {
++    it.each([
++      { themeName: 'Dark', expected: 'Dark' },
++      { themeName: 'Removed Plugin Theme', expected: defaultAppThemes[0].name },
++    ])('does not restore a stale cached theme for $themeName', ({ themeName, expected }) => {
++      localStorage.setItem(
++        'cached-current-theme',
++        JSON.stringify({ name: 'Removed Plugin Theme', base: 'dark' })
++      );
++      const store = configureStore({
++        reducer: { theme: themeReducer },
++        preloadedState: {
++          theme: { ...initialState, name: themeName },
++        },
++      });
++      const wrapper = ({ children }: React.PropsWithChildren) => (
++        <Provider store={store}>{children}</Provider>
++      );
++
++      const { result } = renderHook(() => useCurrentAppTheme(), { wrapper });
++
++      expect(result.current.name).toEqual(expected);
++      expect(JSON.parse(localStorage.getItem('cached-current-theme') ?? 'null')?.name).not.toBe(
++        'Removed Plugin Theme'
++      );
++    });
++  });
++
+   describe('applyAdminTheme', () => {
+     beforeEach(() => {
+       localStorage.clear();
 diff --git a/source/frontend/src/components/App/themeSlice.ts b/source/frontend/src/components/App/themeSlice.ts
-index 2baad64959466e6cca470bbecf7692b880fa9033..43c7df00ea661aed7699d8a440cd3d9c2d05a149 100644
+index 2baad64959466e6cca470bbecf7692b880fa9033..de38830084a6a5823da70dcafb400a261aeac47b 100644
 --- a/source/frontend/src/components/App/themeSlice.ts
 +++ b/source/frontend/src/components/App/themeSlice.ts
 @@ -18,6 +18,7 @@ import { createSlice, PayloadAction } from '@reduxjs/toolkit';
@@ -109,8 +193,12 @@ index 2baad64959466e6cca470bbecf7692b880fa9033..43c7df00ea661aed7699d8a440cd3d9c
    clearSystemTheme,
    getThemeName,
    getUserSelectedThemeName,
-@@ -133,7 +134,9 @@ const themeSlice = createSlice({
-     /** Checks if the selected theme name doesn't exist anymore and sets a fallback */
+@@ -130,10 +131,12 @@ const themeSlice = createSlice({
+         setAutomaticTheme(action.payload);
+       }
+     },
+-    /** Checks if the selected theme name doesn't exist anymore and sets a fallback */
++    /** Falls back when either the selected or automatic theme is no longer registered. */
      ensureValidThemeName(state) {
        const existingTheme = state.appThemes.find(it => it.name === state.name);
 -      if (!existingTheme) {
@@ -120,7 +208,7 @@ index 2baad64959466e6cca470bbecf7692b880fa9033..43c7df00ea661aed7699d8a440cd3d9c
          // Remove cached theme name so that getThemeName returns theme that
          // preferred by OS and not the cached name
          setAppTheme('');
-@@ -193,24 +196,10 @@ export const useCurrentAppTheme = () => {
+@@ -193,24 +196,12 @@ export const useCurrentAppTheme = () => {
    }
    const allThemes = useAppThemes();
  
@@ -129,7 +217,7 @@ index 2baad64959466e6cca470bbecf7692b880fa9033..43c7df00ea661aed7699d8a440cd3d9c
  
    if (currentTheme) {
      localStorage.setItem(currentThemeCacheKey, JSON.stringify(currentTheme));
--  } else {
+   } else {
 -    // Try to load cached theme
 -    const cachedThemeRaw = localStorage.getItem(currentThemeCacheKey);
 -    if (cachedThemeRaw) {
@@ -143,11 +231,12 @@ index 2baad64959466e6cca470bbecf7692b880fa9033..43c7df00ea661aed7699d8a440cd3d9c
 -        console.debug('Failed to parse cached theme from localStorage:', e);
 -      }
 -    }
++    localStorage.removeItem(currentThemeCacheKey);
    }
  
    return currentTheme ?? defaultAppThemes[0];
 diff --git a/source/plugins/pluginctl/package.json b/source/plugins/pluginctl/package.json
-index 4a7af25dd485b99eda1cd29d11df3883ff7893bf..81d0de035cb7629b219f360167f265abd933c68a 100644
+index 4a7af25dd485b99eda1cd29d11df3883ff7893bf..a0b9277755f8bd6944b00052de271ee7fb9e512b 100644
 --- a/source/plugins/pluginctl/package.json
 +++ b/source/plugins/pluginctl/package.json
 @@ -17,7 +17,7 @@
@@ -155,7 +244,124 @@ index 4a7af25dd485b99eda1cd29d11df3883ff7893bf..81d0de035cb7629b219f360167f265ab
    "scripts": {
      "test": "npm run build:tests && node dist/test-pluginctl.js",
 -    "prepare": "node -e \"let t;try{t=require.resolve('typescript/bin/tsc')}catch(e){if(e.code==='MODULE_NOT_FOUND')process.exit(0);throw e}require('fs').rmSync('dist',{recursive:true,force:true});require('child_process').execFileSync(process.execPath,[t,'-p','tsconfig.build.json'],{stdio:'inherit'})\"",
-+    "prepare": "node -e \"const fs=require('fs'),path=require('path');const t=path.join(process.cwd(),'node_modules','typescript','bin','tsc');if(!fs.existsSync(t))process.exit(0);fs.rmSync('dist',{recursive:true,force:true});require('child_process').execFileSync(process.execPath,[t,'-p','tsconfig.build.json'],{stdio:'inherit'})\"",
++    "prepare": "node scripts/prepare.cjs",
      "prepack": "npm run build",
      "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && node node_modules/typescript/bin/tsc -p tsconfig.build.json",
      "build:tests": "npm run build && node node_modules/typescript/bin/tsc -p tsconfig.json",
+@@ -51,7 +51,8 @@
+   "files": [
+     "dist",
+     "README.md",
+-    "package.json"
++    "package.json",
++    "scripts/prepare.cjs"
+   ],
+   "dependencies": {
+     "ajv": "^8.18.0",
+diff --git a/source/plugins/pluginctl/scripts/prepare.cjs b/source/plugins/pluginctl/scripts/prepare.cjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd8a3e29ec18d7f32390fc623b5e44c063bfa4e8
+--- /dev/null
++++ b/source/plugins/pluginctl/scripts/prepare.cjs
+@@ -0,0 +1,32 @@
++#!/usr/bin/env node
++
++const { execFileSync } = require('node:child_process');
++const fs = require('node:fs');
++const path = require('node:path');
++
++/**
++ * Resolves and runs the TypeScript compiler installed in pluginctl itself.
++ *
++ * @param cwd - pluginctl package directory.
++ * @param run - Injected command runner, primarily for tests.
++ * @returns `true` when the build ran and `false` when the compiler is absent.
++ */
++function prepare(cwd = process.cwd(), run = execFileSync) {
++  const compiler = path.join(cwd, 'node_modules', 'typescript', 'bin', 'tsc');
++  if (!fs.existsSync(compiler)) {
++    return false;
++  }
++
++  fs.rmSync(path.join(cwd, 'dist'), { recursive: true, force: true });
++  run(process.execPath, [compiler, '-p', 'tsconfig.build.json'], {
++    cwd,
++    stdio: 'inherit',
++  });
++  return true;
++}
++
++if (require.main === module) {
++  prepare();
++}
++
++module.exports = { prepare };
+diff --git a/source/plugins/pluginctl/scripts/prepare.test.cjs b/source/plugins/pluginctl/scripts/prepare.test.cjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c5efc741edd5a5f01b3806fa5062b196622ae23
+--- /dev/null
++++ b/source/plugins/pluginctl/scripts/prepare.test.cjs
+@@ -0,0 +1,63 @@
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const os = require('node:os');
++const path = require('node:path');
++const test = require('node:test');
++const { prepare } = require('./prepare.cjs');
++
++function fixture(t) {
++  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pluginctl-prepare-'));
++  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
++  return cwd;
++}
++
++test('skips prepare when pluginctl has no local compiler', t => {
++  const cwd = fixture(t);
++  assert.equal(prepare(cwd), false);
++});
++
++test('package includes the prepare script needed after packing', () => {
++  const packageJson = require('../package.json');
++  assert.ok(packageJson.files.includes('scripts/prepare.cjs'));
++});
++
++test('uses the package-local compiler instead of an ancestor', t => {
++  const parent = fixture(t);
++  const cwd = path.join(parent, 'pluginctl');
++  fs.mkdirSync(cwd);
++  fs.mkdirSync(path.join(cwd, 'node_modules/typescript/bin'), { recursive: true });
++  fs.mkdirSync(path.join(parent, 'node_modules/typescript/bin'), { recursive: true });
++  fs.writeFileSync(path.join(parent, 'node_modules/typescript/bin/tsc'), 'ancestor');
++  const compiler = path.join(cwd, 'node_modules/typescript/bin/tsc');
++  fs.writeFileSync(compiler, 'local');
++  fs.writeFileSync(path.join(cwd, 'tsconfig.build.json'), '{}');
++  let invocation;
++
++  assert.equal(
++    prepare(cwd, (command, args, options) => {
++      invocation = { command, args, options };
++    }),
++    true
++  );
++  assert.equal(invocation.command, process.execPath);
++  assert.deepEqual(invocation.args, [compiler, '-p', 'tsconfig.build.json']);
++  assert.equal(invocation.options.cwd, cwd);
++});
++
++test('removes dist and propagates compiler failures', t => {
++  const cwd = fixture(t);
++  fs.mkdirSync(path.join(cwd, 'dist'), { recursive: true });
++  fs.writeFileSync(path.join(cwd, 'dist/old.js'), 'old');
++  fs.mkdirSync(path.join(cwd, 'node_modules/typescript/bin'), { recursive: true });
++  fs.writeFileSync(path.join(cwd, 'node_modules/typescript/bin/tsc'), 'local');
++  fs.writeFileSync(path.join(cwd, 'tsconfig.build.json'), '{}');
++
++  assert.throws(
++    () =>
++      prepare(cwd, () => {
++        throw new Error('compiler failed');
++      }),
++    /compiler failed/
++  );
++  assert.equal(fs.existsSync(path.join(cwd, 'dist')), false);
++});
