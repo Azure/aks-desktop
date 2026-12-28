@@ -33,6 +33,7 @@ import {
 } from "./download-retry";
 
 const nodeHttps = require("node:https") as typeof import("node:https");
+const nodeHttp = require("node:http") as typeof import("node:http");
 const nodeFs = require("node:fs") as typeof import("node:fs");
 
 const tempDirs: string[] = [];
@@ -400,6 +401,34 @@ test("rejects invalid, stalled, permanent, and unsupported downloads", async () 
     );
   }
   assert.equal(fs.existsSync(outputPath), false);
+});
+
+test("times out stalled connection setup before a socket is available", async (t) => {
+  const tempDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "aks-stalled-connection-")
+  );
+  tempDirs.push(tempDir);
+  let requestDestroyed = false;
+  const request = Object.assign(new EventEmitter(), {
+    setTimeout() {
+      return request;
+    },
+    destroy(error?: Error) {
+      requestDestroyed = true;
+      if (error) request.emit("error", error);
+      return request;
+    }
+  });
+  t.mock.method(nodeHttp, "get", () => request);
+
+  await assert.rejects(
+    downloadFile("http://lookup.example.test/artifact", path.join(tempDir, "artifact"), {
+      attempts: 1,
+      timeoutMs: 20
+    }),
+    /connection timed out/
+  );
+  assert.equal(requestDestroyed, true);
 });
 
 test("rejects a redirect loop without retrying it as a permanent error", async () => {

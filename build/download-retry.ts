@@ -12,7 +12,7 @@ export interface DownloadRetryOptions {
   attempts?: number;
   /** Delay implementation, primarily replaceable for deterministic tests. */
   delay?: (milliseconds: number) => Promise<void>;
-  /** Per-request inactivity timeout in milliseconds. Defaults to 120,000. */
+  /** Connection and per-request inactivity timeout in milliseconds. Defaults to 120,000. */
   timeoutMs?: number;
   /**
    * Observer called before a retry delay.
@@ -110,7 +110,7 @@ export async function withDownloadRetry<T>(
  * @param url - HTTP(S) source for this attempt.
  * @param outputPath - Local file replaced by the response.
  * @param redirects - Redirects followed in the current attempt.
- * @param timeoutMs - Per-request inactivity timeout.
+ * @param timeoutMs - Connection and per-request inactivity timeout.
  * @returns A promise that resolves after the file is fully written.
  */
 async function downloadFileOnce(
@@ -137,8 +137,14 @@ async function downloadFileOnce(
       return;
     }
 
+    let connectionTimer: NodeJS.Timeout | undefined;
+    const clearConnectionTimer = () => {
+      clearTimeout(connectionTimer);
+      connectionTimer = undefined;
+    };
     let failRequest = reject;
     const request = transport.get(target, (response) => {
+      clearConnectionTimer();
       const statusCode = Number(response.statusCode);
       if (statusCode >= 300 && statusCode < 400 && response.headers.location) {
         response.destroy();
@@ -210,12 +216,29 @@ async function downloadFileOnce(
       });
       response.pipe(file);
     });
+    connectionTimer = setTimeout(() => {
+      request.destroy(
+        new Error(
+          `Download connection timed out after ${timeoutMs} milliseconds.`,
+        ),
+      );
+    }, timeoutMs);
+    request.once("socket", (socket) => {
+      if (socket.connecting) {
+        socket.once("connect", clearConnectionTimer);
+      } else {
+        clearConnectionTimer();
+      }
+    });
     request.setTimeout(timeoutMs, () => {
       request.destroy(
         new Error(`Download timed out after ${timeoutMs} milliseconds.`),
       );
     });
-    request.on("error", (error) => failRequest(error));
+    request.on("error", (error) => {
+      clearConnectionTimer();
+      failRequest(error);
+    });
   });
 }
 
