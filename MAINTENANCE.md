@@ -94,7 +94,8 @@ upstream PR merges and the pinned source advances past that merge.
 
 Do not assign local pseudo-numbers to Headlamp changes. Open an upstream
 Headlamp PR first, name the carried file after that PR number, and list the PR
-in the consuming change so reviewers can follow its merge state.
+in the consuming change so reviewers can follow its merge state. The consuming
+PR description must link every carried Headlamp PR.
 
 ### Update the Headlamp commit
 
