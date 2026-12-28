@@ -1,0 +1,950 @@
+From 2818b3693f972cbe66b4c7bc50b90fc41bc727b4 Mon Sep 17 00:00:00 2001
+From: Evangelos Skopelitis <eskopelitis@microsoft.com>
+Date: Mon, 28 Dec 2026 08:26:44 -0500
+Subject: [PATCH 1/3] app: Let products choose their release repository
+
+Update checks always compared the running version with Headlamp's
+releases, so a product with its own version numbers had to turn them
+off. Read product.releaseRepository from the build manifest instead, and
+link issue references in the release notes to that repository too.
+
+Reject invalid values during packaging. Falling back to Headlamp's
+releases would send users to a different product.
+
+Signed-off-by: Evangelos Skopelitis <eskopelitis@microsoft.com>
+---
+ app/app-build-manifest.schema.json            |  5 +++
+ app/e2e-tests/tests/updateChecks.spec.ts      | 15 ++++++-
+ app/electron/build-manifest.test.ts           | 45 +++++++++++++++++++
+ app/electron/main.ts                          |  1 +
+ app/scripts/product-metadata.ts               | 12 +++++
+ docs/development/app.md                       |  9 ++++
+ .../common/ReleaseNotes/ReleaseNotes.test.tsx | 40 ++++++++++++++++-
+ .../common/ReleaseNotes/ReleaseNotes.tsx      | 18 ++++++--
+ .../common/ReleaseNotes/ReleaseNotesModal.tsx | 19 +++++---
+ 9 files changed, 151 insertions(+), 13 deletions(-)
+
+diff --git a/app/app-build-manifest.schema.json b/app/app-build-manifest.schema.json
+index d0a410dcc..130983409 100644
+--- a/app/app-build-manifest.schema.json
++++ b/app/app-build-manifest.schema.json
+@@ -96,6 +96,11 @@
+           "minLength": 1,
+           "description": "Resource-relative icon used by the packaged desktop system tray."
+         },
++        "releaseRepository": {
++          "type": "string",
++          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/(?!\\.{1,2}$|.*\\.git$)[A-Za-z0-9._-]+$",
++          "description": "GitHub owner/name repository used for update checks and release notes. Defaults to Headlamp's releases."
++        },
+         "protocols": {
+           "type": "object",
+           "properties": {
+diff --git a/app/e2e-tests/tests/updateChecks.spec.ts b/app/e2e-tests/tests/updateChecks.spec.ts
+index 80276be48..a468f800a 100644
+--- a/app/e2e-tests/tests/updateChecks.spec.ts
++++ b/app/e2e-tests/tests/updateChecks.spec.ts
+@@ -23,6 +23,8 @@ import { _electron, ElectronApplication, Page } from 'playwright';
+ interface AppConfig {
+   /** Whether the renderer should check for application updates. */
+   checkForUpdates: boolean;
++  /** GitHub repository whose releases the renderer compares against. */
++  releaseRepository?: string;
+ }
+ 
+ /** Electron IPC methods exposed to the renderer by the preload script. */
+@@ -47,7 +49,15 @@ test.describe('update check configuration', () => {
+     originalManifest = fs.readFileSync(manifestPath, 'utf8');
+     fs.writeFileSync(
+       manifestPath,
+-      JSON.stringify({ ...JSON.parse(originalManifest), checkForUpdates: false }, null, 2) + '\n'
++      JSON.stringify(
++        {
++          ...JSON.parse(originalManifest),
++          checkForUpdates: false,
++          product: { releaseRepository: 'example/desktop' },
++        },
++        null,
++        2
++      ) + '\n'
+     );
+ 
+     const electronEnvironment = { ...process.env };
+@@ -75,7 +85,7 @@ test.describe('update check configuration', () => {
+     fs.writeFileSync(manifestPath, originalManifest);
+   });
+ 
+-  test('sends disabled update checks to the renderer', async () => {
++  test('sends product update settings to the renderer', async () => {
+     const appConfig = await electronPage.evaluate(() => {
+       const desktopApi = (window as Window & { desktopApi: DesktopApi }).desktopApi;
+ 
+@@ -89,5 +99,6 @@ test.describe('update check configuration', () => {
+     });
+ 
+     expect(appConfig.checkForUpdates).toBe(false);
++    expect(appConfig.releaseRepository).toBe('example/desktop');
+   });
+ });
+diff --git a/app/electron/build-manifest.test.ts b/app/electron/build-manifest.test.ts
+index 4686bf52f..78bb320a6 100644
+--- a/app/electron/build-manifest.test.ts
++++ b/app/electron/build-manifest.test.ts
+@@ -588,6 +588,21 @@ describe('platform metadata', () => {
+ });
+ 
+ describe('product metadata', () => {
++  const invalidReleaseRepositories = [
++    '',
++    'example',
++    'example/',
++    '/desktop',
++    'example/desktop/releases',
++    'https://github.com/example/desktop',
++    'example/..',
++    '../desktop',
++    '-example/desktop',
++    'example/desktop?per_page=1',
++    'example/desktop.git',
++    'example/desktop\n',
++  ];
++
+   it.each([null, [], 'manifest'])('rejects an invalid manifest value: %j', manifest => {
+     expect(() => applyProductMetadata({}, manifest)).toThrow('Build manifest must be an object');
+   });
+@@ -702,6 +717,23 @@ describe('product metadata', () => {
+     );
+   });
+ 
++  it('keeps the release repository out of Electron Builder identity', () => {
++    const defaults = { productName: 'Example Desktop', appId: 'io.example.desktop' };
++    expect(
++      applyProductMetadata(defaults, { product: { releaseRepository: 'Example-Org/desktop.app' } })
++    ).toEqual({ ...defaults, extraMetadata: {} });
++  });
++
++  // Falling back to Headlamp's releases here would send users to another product.
++  it.each(invalidReleaseRepositories)(
++    'rejects an invalid release repository during packaging: %j',
++    releaseRepository => {
++      expect(() => applyProductMetadata({}, { product: { releaseRepository } })).toThrow(
++        'Build manifest product.releaseRepository must be a GitHub owner/name pair'
++      );
++    }
++  );
++
+   it('validates backend names when Electron Builder loads its configuration', () => {
+     const manifestFile = temporaryFile(JSON.stringify({ product: { backendAppName: '' } }));
+     // A separate process avoids Electron Builder's configuration module cache.
+@@ -742,6 +774,7 @@ describe('product metadata', () => {
+     'companyName',
+     'productName',
+     'backendAppName',
++    'releaseRepository',
+     'version',
+     'appId',
+     'artifactName',
+@@ -752,6 +785,18 @@ describe('product metadata', () => {
+     );
+   });
+ 
++  it('declares release repository constraints in the build manifest schema', () => {
++    const schema = JSON.parse(
++      fs.readFileSync(path.join(appPath, 'app-build-manifest.schema.json'), 'utf8')
++    );
++    const validate = addFormats(new Ajv()).compile(schema);
++
++    expect(validate({ product: { releaseRepository: 'Example-Org/desktop.app' } })).toBe(true);
++    for (const releaseRepository of [1, null, ...invalidReleaseRepositories]) {
++      expect(validate({ product: { releaseRepository } })).toBe(false);
++    }
++  });
++
+   it('declares product company metadata in the build manifest schema', () => {
+     const schema = JSON.parse(
+       fs.readFileSync(path.join(appPath, 'app-build-manifest.schema.json'), 'utf8')
+diff --git a/app/electron/main.ts b/app/electron/main.ts
+index 60cbaf834..f0b851bd6 100644
+--- a/app/electron/main.ts
++++ b/app/electron/main.ts
+@@ -1503,6 +1503,7 @@ function startElectron() {
+         checkForUpdates: shouldCheckForUpdates,
+         appVersion,
+         protocolScheme,
++        releaseRepository: productMetadata?.releaseRepository,
+       });
+     });
+ 
+diff --git a/app/scripts/product-metadata.ts b/app/scripts/product-metadata.ts
+index e519913f4..db4351c4d 100644
+--- a/app/scripts/product-metadata.ts
++++ b/app/scripts/product-metadata.ts
+@@ -14,6 +14,9 @@
+  * limitations under the License.
+  */
+ 
++/** A GitHub `owner/name` pair, excluding the reserved names `.`, `..`, and `*.git`. */
++const githubRepositoryPattern = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$|.*\.git$)[A-Za-z0-9._-]+$/;
++
+ /** Product identity fields consumed by Electron Builder and the app runtime. */
+ export type ProductMetadata = {
+   name?: string;
+@@ -24,6 +27,8 @@ export type ProductMetadata = {
+   appId?: string;
+   artifactName?: string;
+   trayIcon?: string;
++  /** GitHub `owner/name` repository used for update checks and release notes. */
++  releaseRepository?: string;
+   protocols?: Record<string, unknown>;
+ };
+ 
+@@ -64,6 +69,7 @@ export function readProductMetadata(manifest: unknown): ProductMetadata | undefi
+     'appId',
+     'artifactName',
+     'trayIcon',
++    'releaseRepository',
+   ] as const;
+   for (const field of scalarFields) {
+     if (metadata[field] !== undefined && typeof metadata[field] !== 'string') {
+@@ -76,6 +82,12 @@ export function readProductMetadata(manifest: unknown): ProductMetadata | undefi
+   ) {
+     throw new Error('Build manifest product.backendAppName must be non-blank printable ASCII');
+   }
++  if (
++    metadata.releaseRepository !== undefined &&
++    !githubRepositoryPattern.test(metadata.releaseRepository)
++  ) {
++    throw new Error('Build manifest product.releaseRepository must be a GitHub owner/name pair');
++  }
+   if (
+     metadata.protocols !== undefined &&
+     (!metadata.protocols ||
+diff --git a/docs/development/app.md b/docs/development/app.md
+index 60765d2b8..86261c4cd 100644
+--- a/docs/development/app.md
++++ b/docs/development/app.md
+@@ -181,6 +181,14 @@ packaging and runtime manifest loading.
+ to the packaged resources directory. Declare the same file in `resources` so
+ Electron Builder copies it into the package.
+ 
++`product.releaseRepository` sets the public GitHub repository, in `owner/name`
++form, whose releases are used for update checks and release notes. Omitting it
++uses Headlamp's releases, so a product with its own version numbers must either
++set it or turn update checks off with a top-level `"checkForUpdates": false`. Tag
++each release `v<version>` to match `product.version`; prereleases are never
++offered as updates. Invalid values stop Electron packaging and runtime manifest
++loading.
++
+ `product.errorReporting` optionally configures the generic error page's crash
+ report action. Set `githubIssueUrl` to the full GitHub issue creation URL;
+ existing query parameters such as `labels` or `template` are preserved when
+@@ -197,6 +205,7 @@ For example:
+     "companyName": "Example Company",
+     "version": "1.2.3",
+     "trayIcon": "assets/example-tray.png",
++    "releaseRepository": "example/product",
+     "errorReporting": {
+       "githubIssueUrl": "https://github.com/example/product/issues/new?labels=bug",
+       "buttonLabel": "Contact support"
+diff --git a/frontend/src/components/common/ReleaseNotes/ReleaseNotes.test.tsx b/frontend/src/components/common/ReleaseNotes/ReleaseNotes.test.tsx
+index 2263cb738..c5b51ee8a 100644
+--- a/frontend/src/components/common/ReleaseNotes/ReleaseNotes.test.tsx
++++ b/frontend/src/components/common/ReleaseNotes/ReleaseNotes.test.tsx
+@@ -17,7 +17,11 @@
+ import { act, render, screen, waitFor, within } from '@testing-library/react';
+ import ReleaseNotes from './ReleaseNotes';
+ 
+-function mockDesktopApi(config: { appVersion: string; checkForUpdates: boolean }) {
++function mockDesktopApi(config: {
++  appVersion: string;
++  checkForUpdates: boolean;
++  releaseRepository?: string;
++}) {
+   (window as any).desktopApi = {
+     receive: (_channel: string, cb: (cfg: typeof config) => void) => cb(config),
+     send: vi.fn(),
+@@ -127,6 +131,40 @@ describe('ReleaseNotes', () => {
+     );
+   });
+ 
++  it.each([
++    { releaseRepository: undefined, repository: 'kinvolk/headlamp' },
++    { releaseRepository: 'example/desktop', repository: 'example/desktop' },
++  ])(
++    'reads updates and release notes from $repository when releaseRepository is $releaseRepository',
++    async ({ releaseRepository, repository }) => {
++      localStorage.setItem('app_version', '1.0.0');
++      const fetchMock = vi.fn().mockImplementation(async (url: string) => ({
++        ok: true,
++        json: async () =>
++          url.endsWith('/releases')
++            ? [{ name: 'v2.0.0', tag_name: 'v2.0.0', html_url: 'https://example.com', body: '' }]
++            : { body: 'Fixes #1234.' },
++      }));
++      vi.stubGlobal('fetch', fetchMock);
++      mockDesktopApi({ appVersion: '1.9.9', checkForUpdates: true, releaseRepository });
++
++      render(<ReleaseNotes />);
++
++      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
++      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
++        `https://api.github.com/repos/${repository}/releases`,
++        `https://api.github.com/repos/${repository}/releases/tags/v1.9.9`,
++      ]);
++      expect(
++        await screen.findByRole('link', { name: '#1234' }, { timeout: 10_000 })
++      ).toHaveAttribute(
++        'href',
++        `https://github.com/${releaseRepository ?? 'kubernetes-sigs/headlamp'}/issues/1234`
++      );
++    },
++    15_000
++  );
++
+   // Complements app/e2e-tests/tests/releaseNotes.spec.ts, which only covers
+   // the dismissed side end-to-end: mocking the GitHub API from an Electron
+   // e2e test doesn't work (a route.fulfill() response to a cross-origin
+diff --git a/frontend/src/components/common/ReleaseNotes/ReleaseNotes.tsx b/frontend/src/components/common/ReleaseNotes/ReleaseNotes.tsx
+index 76f5663e1..5efca03d3 100644
+--- a/frontend/src/components/common/ReleaseNotes/ReleaseNotes.tsx
++++ b/frontend/src/components/common/ReleaseNotes/ReleaseNotes.tsx
+@@ -21,6 +21,9 @@ import UpdatePopup from './UpdatePopup';
+ // Keep the markdown renderer and its dependency graph out of memory until the modal opens.
+ const ReleaseNotesModal = React.lazy(() => import('./ReleaseNotesModal'));
+ 
++/** Releases used when the desktop build does not name its own repository. */
++const defaultReleaseRepository = 'kinvolk/headlamp';
++
+ function getAppVersion() {
+   return localStorage.getItem('app_version');
+ }
+@@ -35,6 +38,7 @@ function setAppVersion(value: string) {
+  */
+ export default function ReleaseNotes() {
+   const [releaseNotes, setReleaseNotes] = React.useState<string>('');
++  const [releaseNotesRepository, setReleaseNotesRepository] = React.useState<string>();
+   const [releaseDownloadURL, setReleaseDownloadURL] = React.useState<string | null>(null);
+   const [fetchingRelease, setFetchingRelease] = React.useState<boolean>(false);
+   const [releaseFetchFailed, setReleaseFetchFailed] = React.useState<boolean>(false);
+@@ -55,8 +59,12 @@ export default function ReleaseNotes() {
+     if (desktopApi) {
+       desktopApi.receive(
+         'appConfig',
+-        (config: { appVersion: string; checkForUpdates: boolean }) => {
+-          const { appVersion: currentBuildAppVersion, checkForUpdates = true } = config;
++        (config: { appVersion: string; checkForUpdates: boolean; releaseRepository?: string }) => {
++          const {
++            appVersion: currentBuildAppVersion,
++            checkForUpdates = true,
++            releaseRepository = defaultReleaseRepository,
++          } = config;
+           if (!checkForUpdates) {
+             console.debug("Skipping update check because config's checkForUpdates is false");
+             return;
+@@ -79,7 +87,7 @@ export default function ReleaseNotes() {
+             controllerRef.current = controller;
+             const signal = controller.signal;
+ 
+-            const githubReleaseURL = `https://api.github.com/repos/kinvolk/headlamp/releases`;
++            const githubReleaseURL = `https://api.github.com/repos/${releaseRepository}/releases`;
+ 
+             try {
+               // get all the releases -> default decreasing order of releases
+@@ -142,7 +150,7 @@ export default function ReleaseNotes() {
+ 
+               if (storedAppVersion && semver.lt(storedAppVersion, currentBuildAppVersion)) {
+                 // get the release notes for the version with which the app was built
+-                const tagReleaseURL = `https://api.github.com/repos/kinvolk/headlamp/releases/tags/v${currentBuildAppVersion}`;
++                const tagReleaseURL = `${githubReleaseURL}/tags/v${currentBuildAppVersion}`;
+ 
+                 try {
+                   const tagResponse = await fetch(tagReleaseURL, {
+@@ -185,6 +193,7 @@ export default function ReleaseNotes() {
+               // Calling this after setting the version above, so the release notes have the right version
+               // set when they show it.
+               if (releaseNotes) {
++                setReleaseNotesRepository(config.releaseRepository);
+                 setReleaseNotes(releaseNotes);
+               }
+             } catch (error) {
+@@ -236,6 +245,7 @@ export default function ReleaseNotes() {
+         <React.Suspense fallback={null}>
+           <ReleaseNotesModal
+             releaseNotes={releaseNotes}
++            releaseRepository={releaseNotesRepository}
+             appVersion={getAppVersion()}
+             onClose={() => setReleaseNotes('')}
+           />
+diff --git a/frontend/src/components/common/ReleaseNotes/ReleaseNotesModal.tsx b/frontend/src/components/common/ReleaseNotes/ReleaseNotesModal.tsx
+index 6a2c350e6..a68638258 100644
+--- a/frontend/src/components/common/ReleaseNotes/ReleaseNotesModal.tsx
++++ b/frontend/src/components/common/ReleaseNotes/ReleaseNotesModal.tsx
+@@ -37,7 +37,7 @@ interface HastNode {
+   children?: HastNode[];
+ }
+ 
+-function splitGitHubReferences(value: string): HastNode[] {
++function splitGitHubReferences(value: string, repository: string): HastNode[] {
+   const nodes: HastNode[] = [];
+   // Require a text boundary so identifiers such as item#1234 are left unchanged.
+   const referencePattern = /(^|[^\w#])#(\d+)\b/g;
+@@ -54,7 +54,7 @@ function splitGitHubReferences(value: string): HastNode[] {
+       type: 'element',
+       tagName: 'a',
+       properties: {
+-        href: `https://github.com/kubernetes-sigs/headlamp/issues/${match[2]}`,
++        href: `https://github.com/${repository}/issues/${match[2]}`,
+       },
+       children: [{ type: 'text', value: reference }],
+     });
+@@ -69,7 +69,7 @@ function splitGitHubReferences(value: string): HastNode[] {
+ }
+ 
+ // Run after rehype-raw so Markdown and inline HTML links share the same tree shape.
+-function rehypeLinkGitHubReferences() {
++function rehypeLinkGitHubReferences(repository: string) {
+   return (tree: HastNode) => {
+     const visit = (parent: HastNode) => {
+       if (!parent.children || ['a', 'code', 'pre'].includes(parent.tagName ?? '')) {
+@@ -78,7 +78,7 @@ function rehypeLinkGitHubReferences() {
+ 
+       parent.children = parent.children.flatMap(child => {
+         if (child.type === 'text' && child.value) {
+-          return splitGitHubReferences(child.value);
++          return splitGitHubReferences(child.value, repository);
+         }
+ 
+         visit(child);
+@@ -92,6 +92,8 @@ function rehypeLinkGitHubReferences() {
+ 
+ export interface ReleaseNotesModalProps {
+   releaseNotes: string;
++  /** GitHub `owner/name` repository that references such as `#123` link to. */
++  releaseRepository?: string;
+   appVersion: string | null;
+   /**
+    * Called when the dialog is dismissed (Escape, backdrop, or the close
+@@ -126,7 +128,12 @@ function rehypeStripBlankRootText() {
+ }
+ 
+ export default function ReleaseNotesModal(props: ReleaseNotesModalProps) {
+-  const { releaseNotes, appVersion, onClose } = props;
++  const {
++    releaseNotes,
++    releaseRepository = 'kubernetes-sigs/headlamp',
++    appVersion,
++    onClose,
++  } = props;
+   const [showReleaseNotes, setShowReleaseNotes] = React.useState(Boolean(releaseNotes));
+   const { t } = useTranslation();
+ 
+@@ -210,7 +217,7 @@ export default function ReleaseNotesModal(props: ReleaseNotesModalProps) {
+             remarkPlugins={[remarkGfm]}
+             rehypePlugins={[
+               rehypeRaw,
+-              rehypeLinkGitHubReferences,
++              [rehypeLinkGitHubReferences, releaseRepository],
+               rehypeStripBlankRootText,
+               [rehypeSanitize, releaseNotesSanitizeSchema],
+             ]}
+
+From 79f57414d8ebcdf2f771362b12967ea70313b472 Mon Sep 17 00:00:00 2001
+From: Evangelos Skopelitis <eskopelitis@microsoft.com>
+Date: Mon, 28 Dec 2026 08:26:47 -0500
+Subject: [PATCH 2/3] frontend: UpdatePopup: Show installed and latest versions
+
+Put the versions on their own line below the existing headline, so
+languages without the new string still get a translated notice.
+
+Signed-off-by: Evangelos Skopelitis <eskopelitis@microsoft.com>
+---
+ .../common/ReleaseNotes/ReleaseNotes.test.tsx |  3 +++
+ .../common/ReleaseNotes/ReleaseNotes.tsx      |  4 ++++
+ .../ReleaseNotes/UpdatePopup.stories.tsx      |  2 ++
+ .../common/ReleaseNotes/UpdatePopup.tsx       | 20 ++++++++++++++++++-
+ .../UpdatePopup.Show.stories.storyshot        |  5 +++++
+ frontend/src/i18n/locales/ar/translation.json |  1 +
+ frontend/src/i18n/locales/bn/translation.json |  1 +
+ frontend/src/i18n/locales/cs/translation.json |  1 +
+ frontend/src/i18n/locales/de/translation.json |  1 +
+ frontend/src/i18n/locales/en/translation.json |  1 +
+ frontend/src/i18n/locales/es/translation.json |  1 +
+ frontend/src/i18n/locales/fr/translation.json |  1 +
+ frontend/src/i18n/locales/he/translation.json |  1 +
+ frontend/src/i18n/locales/hi/translation.json |  1 +
+ frontend/src/i18n/locales/hu/translation.json |  1 +
+ frontend/src/i18n/locales/id/translation.json |  1 +
+ frontend/src/i18n/locales/it/translation.json |  1 +
+ frontend/src/i18n/locales/ja/translation.json |  1 +
+ frontend/src/i18n/locales/ko/translation.json |  1 +
+ frontend/src/i18n/locales/nl/translation.json |  1 +
+ frontend/src/i18n/locales/pl/translation.json |  1 +
+ .../src/i18n/locales/pt-br/translation.json   |  1 +
+ .../src/i18n/locales/pt-pt/translation.json   |  1 +
+ frontend/src/i18n/locales/pt/translation.json |  1 +
+ frontend/src/i18n/locales/ru/translation.json |  1 +
+ frontend/src/i18n/locales/sv/translation.json |  1 +
+ frontend/src/i18n/locales/ta/translation.json |  1 +
+ frontend/src/i18n/locales/tr/translation.json |  1 +
+ frontend/src/i18n/locales/ur/translation.json |  1 +
+ .../src/i18n/locales/zh-tw/translation.json   |  1 +
+ frontend/src/i18n/locales/zh/translation.json |  1 +
+ 31 files changed, 59 insertions(+), 1 deletion(-)
+
+diff --git a/frontend/src/components/common/ReleaseNotes/ReleaseNotes.test.tsx b/frontend/src/components/common/ReleaseNotes/ReleaseNotes.test.tsx
+index c5b51ee8a..24a2fd0a6 100644
+--- a/frontend/src/components/common/ReleaseNotes/ReleaseNotes.test.tsx
++++ b/frontend/src/components/common/ReleaseNotes/ReleaseNotes.test.tsx
+@@ -123,6 +123,9 @@ describe('ReleaseNotes', () => {
+ 
+     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+     expect(await screen.findByRole('status')).toHaveTextContent(/update is available/i);
++    expect(screen.getByRole('status')).toHaveTextContent(
++      'You have 1.9.0. The latest version is 1.9.9.'
++    );
+     act(() => screen.getByRole('button', { name: /read more/i }).click());
+     expect(open).toHaveBeenCalledWith(
+       'https://example.com/stable',
+diff --git a/frontend/src/components/common/ReleaseNotes/ReleaseNotes.tsx b/frontend/src/components/common/ReleaseNotes/ReleaseNotes.tsx
+index 5efca03d3..534c6e00a 100644
+--- a/frontend/src/components/common/ReleaseNotes/ReleaseNotes.tsx
++++ b/frontend/src/components/common/ReleaseNotes/ReleaseNotes.tsx
+@@ -40,6 +40,7 @@ export default function ReleaseNotes() {
+   const [releaseNotes, setReleaseNotes] = React.useState<string>('');
+   const [releaseNotesRepository, setReleaseNotesRepository] = React.useState<string>();
+   const [releaseDownloadURL, setReleaseDownloadURL] = React.useState<string | null>(null);
++  const [updateVersions, setUpdateVersions] = React.useState<{ current: string; latest: string }>();
+   const [fetchingRelease, setFetchingRelease] = React.useState<boolean>(false);
+   const [releaseFetchFailed, setReleaseFetchFailed] = React.useState<boolean>(false);
+   const [skipFetch, setSkipFetch] = React.useState(false);
+@@ -141,6 +142,7 @@ export default function ReleaseNotes() {
+ 
+               if (latestRelease && !import.meta.env.FLATPAK_ID) {
+                 setReleaseDownloadURL(latestRelease.html_url);
++                setUpdateVersions({ current: currentBuildAppVersion, latest: latestVersion });
+               }
+ 
+               // check if there is already a version in store, if it exists don't store the current version
+@@ -231,6 +233,8 @@ export default function ReleaseNotes() {
+       {!releaseNotes && (
+         <UpdatePopup
+           releaseDownloadURL={releaseDownloadURL || ''}
++          currentVersion={updateVersions?.current}
++          latestVersion={updateVersions?.latest}
+           fetchingRelease={fetchingRelease}
+           releaseFetchFailed={releaseFetchFailed}
+           skipUpdateHandler={() => {
+diff --git a/frontend/src/components/common/ReleaseNotes/UpdatePopup.stories.tsx b/frontend/src/components/common/ReleaseNotes/UpdatePopup.stories.tsx
+index 6f2227446..590b2e026 100644
+--- a/frontend/src/components/common/ReleaseNotes/UpdatePopup.stories.tsx
++++ b/frontend/src/components/common/ReleaseNotes/UpdatePopup.stories.tsx
+@@ -25,6 +25,8 @@ export default {
+ export const Show = {
+   args: {
+     releaseDownloadURL: 'https://example.com',
++    currentVersion: '1.0.0',
++    latestVersion: '1.1.0',
+   },
+ };
+ 
+diff --git a/frontend/src/components/common/ReleaseNotes/UpdatePopup.tsx b/frontend/src/components/common/ReleaseNotes/UpdatePopup.tsx
+index 44361cdb6..f373a75ef 100644
+--- a/frontend/src/components/common/ReleaseNotes/UpdatePopup.tsx
++++ b/frontend/src/components/common/ReleaseNotes/UpdatePopup.tsx
+@@ -32,6 +32,10 @@ const ColoredSnackbar = styled(Snackbar)({
+ export interface UpdatePopupProps {
+   /** URL for the release */
+   releaseDownloadURL?: string | null;
++  /** Installed version, shown when `latestVersion` is also set */
++  currentVersion?: string;
++  /** Version available at `releaseDownloadURL` */
++  latestVersion?: string;
+   /** Whether the release is being fetched */
+   fetchingRelease?: boolean;
+   /** If release fetch failed */
+@@ -42,6 +46,8 @@ export interface UpdatePopupProps {
+ 
+ function UpdatePopup({
+   releaseDownloadURL,
++  currentVersion,
++  latestVersion,
+   fetchingRelease,
+   releaseFetchFailed,
+   skipUpdateHandler,
+@@ -117,7 +123,19 @@ function UpdatePopup({
+       // politely rather than interrupting whatever a screen reader is
+       // currently reading (SnackbarContent defaults to role="alert").
+       ContentProps={{ role: 'status' }}
+-      message={t('translation|An update is available')}
++      message={
++        <>
++          {t('translation|An update is available')}
++          {currentVersion && latestVersion && (
++            <Box>
++              {t(
++                'translation|You have {{ currentVersion }}. The latest version is {{ latestVersion }}.',
++                { currentVersion, latestVersion }
++              )}
++            </Box>
++          )}
++        </>
++      }
+       action={
+         <React.Fragment>
+           <Box display={'flex'} alignItems="center">
+diff --git a/frontend/src/components/common/ReleaseNotes/__snapshots__/UpdatePopup.Show.stories.storyshot b/frontend/src/components/common/ReleaseNotes/__snapshots__/UpdatePopup.Show.stories.storyshot
+index ab8caf264..1d88060c6 100644
+--- a/frontend/src/components/common/ReleaseNotes/__snapshots__/UpdatePopup.Show.stories.storyshot
++++ b/frontend/src/components/common/ReleaseNotes/__snapshots__/UpdatePopup.Show.stories.storyshot
+@@ -14,6 +14,11 @@
+           class="MuiSnackbarContent-message css-1exqwzz-MuiSnackbarContent-message"
+         >
+           An update is available
++          <div
++            class="MuiBox-root css-0"
++          >
++            You have 1.0.0. The latest version is 1.1.0.
++          </div>
+         </div>
+         <div
+           class="MuiSnackbarContent-action css-1kr9x0n-MuiSnackbarContent-action"
+diff --git a/frontend/src/i18n/locales/ar/translation.json b/frontend/src/i18n/locales/ar/translation.json
+index c18e219e4..0ef98fb0f 100644
+--- a/frontend/src/i18n/locales/ar/translation.json
++++ b/frontend/src/i18n/locales/ar/translation.json
+@@ -407,6 +407,7 @@
+   "Skip": "تخطي",
+   "Failed to fetch release information": "فشل جلب معلومات الإصدار",
+   "An update is available": "يتوفر تحديث",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "اقرأ المزيد",
+   "Opens in a new tab": "",
+   "Disable update notifications": "تعطيل إشعارات التحديث",
+diff --git a/frontend/src/i18n/locales/bn/translation.json b/frontend/src/i18n/locales/bn/translation.json
+index 62f5e4f41..dd3762f14 100644
+--- a/frontend/src/i18n/locales/bn/translation.json
++++ b/frontend/src/i18n/locales/bn/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "এড়িয়ে যান",
+   "Failed to fetch release information": "প্রকাশের তথ্য আনতে Failed",
+   "An update is available": "একটি আপডেট উপলব্ধ",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "আরও পড়ুন",
+   "Opens in a new tab": "",
+   "Disable update notifications": "আপডেট বিজ্ঞপ্তি নিষ্ক্রিয় করুন",
+diff --git a/frontend/src/i18n/locales/cs/translation.json b/frontend/src/i18n/locales/cs/translation.json
+index 55947a85e..184d29bae 100644
+--- a/frontend/src/i18n/locales/cs/translation.json
++++ b/frontend/src/i18n/locales/cs/translation.json
+@@ -401,6 +401,7 @@
+   "Skip": "Přeskočit",
+   "Failed to fetch release information": "Nepovedlo se načíst informace o vydané verzi.",
+   "An update is available": "Je k dispozici aktualizace.",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Další informace",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Zakázat oznámení o aktualizacích",
+diff --git a/frontend/src/i18n/locales/de/translation.json b/frontend/src/i18n/locales/de/translation.json
+index f16e6c648..2d5b98c20 100644
+--- a/frontend/src/i18n/locales/de/translation.json
++++ b/frontend/src/i18n/locales/de/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "Überspringen",
+   "Failed to fetch release information": "Fehler beim Abrufen von Release-Informationen",
+   "An update is available": "Ein Update ist verfügbar",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Mehr lesen",
+   "Opens in a new tab": "",
+   "Disable update notifications": "",
+diff --git a/frontend/src/i18n/locales/en/translation.json b/frontend/src/i18n/locales/en/translation.json
+index c5c78a30e..843145249 100644
+--- a/frontend/src/i18n/locales/en/translation.json
++++ b/frontend/src/i18n/locales/en/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "Skip",
+   "Failed to fetch release information": "Failed to fetch release information",
+   "An update is available": "An update is available",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
+   "Read more": "Read more",
+   "Opens in a new tab": "Opens in a new tab",
+   "Disable update notifications": "Disable update notifications",
+diff --git a/frontend/src/i18n/locales/es/translation.json b/frontend/src/i18n/locales/es/translation.json
+index de0e87495..58a5b7c68 100644
+--- a/frontend/src/i18n/locales/es/translation.json
++++ b/frontend/src/i18n/locales/es/translation.json
+@@ -398,6 +398,7 @@
+   "Skip": "Saltar",
+   "Failed to fetch release information": "No se pudo obtener la información de la versión",
+   "An update is available": "Una actualización está disponible",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Leer más",
+   "Opens in a new tab": "",
+   "Disable update notifications": "",
+diff --git a/frontend/src/i18n/locales/fr/translation.json b/frontend/src/i18n/locales/fr/translation.json
+index 58b2c3332..01601be49 100644
+--- a/frontend/src/i18n/locales/fr/translation.json
++++ b/frontend/src/i18n/locales/fr/translation.json
+@@ -398,6 +398,7 @@
+   "Skip": "Passer",
+   "Failed to fetch release information": "Échec de la récupération des informations de version",
+   "An update is available": "Une mise à jour est disponible",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Lire la suite",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Désactiver les notifications de mise à jour",
+diff --git a/frontend/src/i18n/locales/he/translation.json b/frontend/src/i18n/locales/he/translation.json
+index d5088680e..7fad190ff 100644
+--- a/frontend/src/i18n/locales/he/translation.json
++++ b/frontend/src/i18n/locales/he/translation.json
+@@ -398,6 +398,7 @@
+   "Skip": "Skip",
+   "Failed to fetch release information": "Failed to fetch release information",
+   "An update is available": "An update is available",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Read more",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Disable update notifications",
+diff --git a/frontend/src/i18n/locales/hi/translation.json b/frontend/src/i18n/locales/hi/translation.json
+index 66b7ef5dc..1845fd85e 100644
+--- a/frontend/src/i18n/locales/hi/translation.json
++++ b/frontend/src/i18n/locales/hi/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "",
+   "Failed to fetch release information": "",
+   "An update is available": "",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "",
+   "Opens in a new tab": "",
+   "Disable update notifications": "",
+diff --git a/frontend/src/i18n/locales/hu/translation.json b/frontend/src/i18n/locales/hu/translation.json
+index 28665a575..760687790 100644
+--- a/frontend/src/i18n/locales/hu/translation.json
++++ b/frontend/src/i18n/locales/hu/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "Kihagyás",
+   "Failed to fetch release information": "Nem sikerült beolvasni a kiadási adatokat",
+   "An update is available": "Frissítés áll rendelkezésre",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "További információ",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Frissítési értesítések letiltása",
+diff --git a/frontend/src/i18n/locales/id/translation.json b/frontend/src/i18n/locales/id/translation.json
+index 7d4e661ee..0341a31ae 100644
+--- a/frontend/src/i18n/locales/id/translation.json
++++ b/frontend/src/i18n/locales/id/translation.json
+@@ -392,6 +392,7 @@
+   "Skip": "Lewati",
+   "Failed to fetch release information": "Gagal mengambil informasi rilis",
+   "An update is available": "Pembaruan tersedia",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Baca selengkapnya",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Nonaktifkan pemberitahuan pembaruan",
+diff --git a/frontend/src/i18n/locales/it/translation.json b/frontend/src/i18n/locales/it/translation.json
+index 167c1c769..5d26c07e1 100644
+--- a/frontend/src/i18n/locales/it/translation.json
++++ b/frontend/src/i18n/locales/it/translation.json
+@@ -398,6 +398,7 @@
+   "Skip": "Salta",
+   "Failed to fetch release information": "Impossibile recuperare le informazioni di rilascio",
+   "An update is available": "È disponibile un aggiornamento",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Leggi di più",
+   "Opens in a new tab": "",
+   "Disable update notifications": "",
+diff --git a/frontend/src/i18n/locales/ja/translation.json b/frontend/src/i18n/locales/ja/translation.json
+index 94859a30f..1592da62c 100644
+--- a/frontend/src/i18n/locales/ja/translation.json
++++ b/frontend/src/i18n/locales/ja/translation.json
+@@ -392,6 +392,7 @@
+   "Skip": "スキップ",
+   "Failed to fetch release information": "リリース情報の取得に失敗しました",
+   "An update is available": "アップデートが利用可能です",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "詳細を読む",
+   "Opens in a new tab": "",
+   "Disable update notifications": "",
+diff --git a/frontend/src/i18n/locales/ko/translation.json b/frontend/src/i18n/locales/ko/translation.json
+index 781a27e8b..bc54fff1e 100644
+--- a/frontend/src/i18n/locales/ko/translation.json
++++ b/frontend/src/i18n/locales/ko/translation.json
+@@ -392,6 +392,7 @@
+   "Skip": "건너뛰기",
+   "Failed to fetch release information": "릴리스 정보를 가져오지 못했습니다",
+   "An update is available": "업데이트가 가능합니다",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "자세히 보기",
+   "Opens in a new tab": "새 탭에서 열림",
+   "Disable update notifications": "업데이트 알림 끄기",
+diff --git a/frontend/src/i18n/locales/nl/translation.json b/frontend/src/i18n/locales/nl/translation.json
+index 8034e5d37..24082fa05 100644
+--- a/frontend/src/i18n/locales/nl/translation.json
++++ b/frontend/src/i18n/locales/nl/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "Overslaan",
+   "Failed to fetch release information": "Kan de releasegegevens niet ophalen",
+   "An update is available": "Er is een update beschikbaar",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Meer informatie",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Updatemeldingen uitschakelen",
+diff --git a/frontend/src/i18n/locales/pl/translation.json b/frontend/src/i18n/locales/pl/translation.json
+index 86fdd38e1..3704986c5 100644
+--- a/frontend/src/i18n/locales/pl/translation.json
++++ b/frontend/src/i18n/locales/pl/translation.json
+@@ -401,6 +401,7 @@
+   "Skip": "Pomiń",
+   "Failed to fetch release information": "Nie można pobrać informacji o wersji",
+   "An update is available": "Dostępna jest aktualizacja",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Przeczytaj więcej",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Wyłącz powiadomienia o aktualizacjach",
+diff --git a/frontend/src/i18n/locales/pt-br/translation.json b/frontend/src/i18n/locales/pt-br/translation.json
+index 67af97163..d1c3158f4 100644
+--- a/frontend/src/i18n/locales/pt-br/translation.json
++++ b/frontend/src/i18n/locales/pt-br/translation.json
+@@ -398,6 +398,7 @@
+   "Skip": "Saltar",
+   "Failed to fetch release information": "Falha ao obter informação da versão",
+   "An update is available": "Está disponível uma actualização",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Ler mais",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Desabilitar notificações de atualização",
+diff --git a/frontend/src/i18n/locales/pt-pt/translation.json b/frontend/src/i18n/locales/pt-pt/translation.json
+index 3d80cec8c..eff9f5274 100644
+--- a/frontend/src/i18n/locales/pt-pt/translation.json
++++ b/frontend/src/i18n/locales/pt-pt/translation.json
+@@ -398,6 +398,7 @@
+   "Skip": "",
+   "Failed to fetch release information": "",
+   "An update is available": "",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "",
+   "Opens in a new tab": "",
+   "Disable update notifications": "",
+diff --git a/frontend/src/i18n/locales/pt/translation.json b/frontend/src/i18n/locales/pt/translation.json
+index b48f21368..93e3f89a8 100644
+--- a/frontend/src/i18n/locales/pt/translation.json
++++ b/frontend/src/i18n/locales/pt/translation.json
+@@ -393,6 +393,7 @@
+   "Skip": "",
+   "Failed to fetch release information": "",
+   "An update is available": "",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "",
+   "Disable update notifications": "",
+   "Dependencies": "",
+diff --git a/frontend/src/i18n/locales/ru/translation.json b/frontend/src/i18n/locales/ru/translation.json
+index b950b0a42..3807bdeb4 100644
+--- a/frontend/src/i18n/locales/ru/translation.json
++++ b/frontend/src/i18n/locales/ru/translation.json
+@@ -401,6 +401,7 @@
+   "Skip": "Пропустить",
+   "Failed to fetch release information": "Не удалось получить информацию о выпуске.",
+   "An update is available": "Доступно обновление",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Читать далее",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Отключить уведомления об обновлениях",
+diff --git a/frontend/src/i18n/locales/sv/translation.json b/frontend/src/i18n/locales/sv/translation.json
+index f24596f7a..d69b6c707 100644
+--- a/frontend/src/i18n/locales/sv/translation.json
++++ b/frontend/src/i18n/locales/sv/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "Hoppa över",
+   "Failed to fetch release information": "Det gick inte att hämta versionsinformation",
+   "An update is available": "En uppdatering är tillgänglig",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Läs mer",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Inaktivera uppdateringsmeddelanden",
+diff --git a/frontend/src/i18n/locales/ta/translation.json b/frontend/src/i18n/locales/ta/translation.json
+index 102fe8778..a6a79ab36 100644
+--- a/frontend/src/i18n/locales/ta/translation.json
++++ b/frontend/src/i18n/locales/ta/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "தவிர்",
+   "Failed to fetch release information": "வெளியீட்டு தகவல்களைப் பெறுவதில் தோல்வி",
+   "An update is available": "ஒரு புதுப்பிப்பு கிடைக்கிறது",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "மேலும் படிக்க",
+   "Opens in a new tab": "",
+   "Disable update notifications": "",
+diff --git a/frontend/src/i18n/locales/tr/translation.json b/frontend/src/i18n/locales/tr/translation.json
+index 3b41d1a45..3cdba0daf 100644
+--- a/frontend/src/i18n/locales/tr/translation.json
++++ b/frontend/src/i18n/locales/tr/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "Atla",
+   "Failed to fetch release information": "Sürüm bilgileri getirilemedi",
+   "An update is available": "Güncelleştirme mevcut",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "Devamını oku",
+   "Opens in a new tab": "",
+   "Disable update notifications": "Güncelleştirme bildirimlerini devre dışı bırak",
+diff --git a/frontend/src/i18n/locales/ur/translation.json b/frontend/src/i18n/locales/ur/translation.json
+index 323d77d3e..2fc2e534e 100644
+--- a/frontend/src/i18n/locales/ur/translation.json
++++ b/frontend/src/i18n/locales/ur/translation.json
+@@ -395,6 +395,7 @@
+   "Skip": "نظر انداز کریں",
+   "Failed to fetch release information": "ریلیز کی معلومات حاصل نہیں ہو سکیں",
+   "An update is available": "ایک اپ ڈیٹ دستیاب ہے",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "مزید پڑھیں",
+   "Opens in a new tab": "",
+   "Disable update notifications": "اپ ڈیٹ اطلاعات بند کریں",
+diff --git a/frontend/src/i18n/locales/zh-tw/translation.json b/frontend/src/i18n/locales/zh-tw/translation.json
+index 68af7b049..0ac64350c 100644
+--- a/frontend/src/i18n/locales/zh-tw/translation.json
++++ b/frontend/src/i18n/locales/zh-tw/translation.json
+@@ -392,6 +392,7 @@
+   "Skip": "跳過",
+   "Failed to fetch release information": "獲取發行訊息失敗",
+   "An update is available": "有可用更新",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "閱讀更多",
+   "Opens in a new tab": "",
+   "Disable update notifications": "",
+diff --git a/frontend/src/i18n/locales/zh/translation.json b/frontend/src/i18n/locales/zh/translation.json
+index 33511782c..c80c86e57 100644
+--- a/frontend/src/i18n/locales/zh/translation.json
++++ b/frontend/src/i18n/locales/zh/translation.json
+@@ -392,6 +392,7 @@
+   "Skip": "跳过",
+   "Failed to fetch release information": "获取发行版信息失败",
+   "An update is available": "有可用更新",
++  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "",
+   "Read more": "阅读更多",
+   "Opens in a new tab": "",
+   "Disable update notifications": "",
+
+From 9d205335a5dd08ceb66817328af3a42b01fb3217 Mon Sep 17 00:00:00 2001
+From: Evangelos Skopelitis <eskopelitis@microsoft.com>
+Date: Mon, 28 Dec 2026 17:06:27 -0500
+Subject: [PATCH 3/3] CI: app: Run the update check spec
+
+It is the only test that the main process passes a product's update
+settings to the UI, and no job ran it. Without them, the UI falls back
+to Headlamp's releases.
+
+Signed-off-by: Evangelos Skopelitis <eskopelitis@microsoft.com>
+---
+ .github/workflows/app.yml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/.github/workflows/app.yml b/.github/workflows/app.yml
+index 5a36a86a4..917919345 100644
+--- a/.github/workflows/app.yml
++++ b/.github/workflows/app.yml
+@@ -90,7 +90,7 @@ jobs:
+           npm ci
+           ./node_modules/.bin/playwright install --with-deps chromium
+       - name: Test desktop privileged bridges
+-        run: xvfb-run --auto-servernum npm run app:test:e2e -- tests/listenerCleanup.spec.ts tests/clusterRegistration.spec.ts tests/pluginMenuReload.spec.ts tests/pluginManager.spec.ts
++        run: xvfb-run --auto-servernum npm run app:test:e2e -- tests/listenerCleanup.spec.ts tests/clusterRegistration.spec.ts tests/pluginMenuReload.spec.ts tests/pluginManager.spec.ts tests/updateChecks.spec.ts
+       - name: Test production frontend runtime
+         run: xvfb-run --auto-servernum npm run app:test:e2e:frontend-build
+       - name: Test desktop OAuth callbacks
