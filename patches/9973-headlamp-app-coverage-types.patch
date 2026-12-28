@@ -1,4 +1,4 @@
-From 6374b7429af36d08a9285063456b1b5cc785f4f0 Mon Sep 17 00:00:00 2001
+From 949df9472974ccefc32ad69bf46342df0390a715 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
 Date: Mon, 28 Dec 2026 12:19:23 -0500
 Subject: [PATCH] app: Declare desktop coverage helper types
@@ -6,7 +6,21 @@ MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-Describe the CommonJS coverage helper exports consumed by the desktop build so isolated TypeScript checks have an explicit module contract.
+Why: The desktop coverage module is CommonJS, so isolated app TypeScript
+checks need an explicit contract for its imported exports.
+
+What: Add a declaration file for `instrumentCode`, `mergeCoverage`, and
+`createCoveragePlugin`, including parameter and return documentation.
+
+Design: Keep the declaration beside the CommonJS script with no runtime code
+or dependency changes.
+
+Downstream: Consumers can typecheck their desktop coverage integration without
+carrying private declarations.
+
+Compatibility: Declaration-only; runtime behavior and APIs are unchanged.
+
+Validation: `npm --prefix app run tsc` passed.
 
 Signed-off-by: René Dudfield <renedudfield@microsoft.com>
 ---

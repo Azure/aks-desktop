@@ -1,4 +1,4 @@
-From 97530ad6731712353e460132ccbc1e1e16006b98 Mon Sep 17 00:00:00 2001
+From 128436acd7fd1b7db1869fcbe9b6923e5bfcde2c Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
 Date: Mon, 28 Dec 2026 12:19:23 -0500
 Subject: [PATCH] app: Use pluginctl local TypeScript during prepare
@@ -6,13 +6,23 @@ MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-Resolve the compiler from pluginctl node_modules so a parent workspace
-TypeScript cannot build the local dependency during prepare. Approve only
-Electron lifecycle execution for the desktop app install.
+Why: Parent-workspace TypeScript resolution can compile the local pluginctl
+dependency with an incompatible compiler during package preparation.
 
-Add focused tests for local compiler selection, missing compiler behavior,
-compiler failures, packaged prepare-script presence, and Electron script
-approval.
+What: Resolve pluginctl's compiler from its own `node_modules`, approve only
+Electron lifecycle execution, and extract the prepare command for testing.
+
+Design: Keep the helper package-local, skip cleanly when no compiler exists,
+and propagate real compiler failures without a success-shaped fallback.
+
+Downstream: Consumers install pluginctl with its reviewed compiler while the
+desktop app keeps only the required Electron lifecycle permission.
+
+Compatibility: Normal builds use the same compiler version; missing local
+compilers retain the existing no-op behavior.
+
+Validation: Four prepare-script tests, pluginctl tests on Node 22, app
+package tests, and app TypeScript checks passed.
 
 Signed-off-by: René Dudfield <renedudfield@microsoft.com>
 ---
