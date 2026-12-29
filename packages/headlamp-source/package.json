@@ -17,7 +17,7 @@
     "src"
   ],
   "dependencies": {
-    "cross-spawn": "7.0.6",
+    "cross-spawn": "7.1.2",
     "tsx": "4.23.1"
   },
   "scripts": {
