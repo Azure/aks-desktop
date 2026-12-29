@@ -78,6 +78,7 @@ The current stack is pinned to Headlamp main, including merged PR #7505, at
 | `9972` | [Disabled-plugin theme fallback, PR #9972](https://github.com/kubernetes-sigs/headlamp/pull/9972) | Prevents a cached theme from surviving after its plugin is disabled |
 | `9973` | [Desktop coverage declarations, PR #9973](https://github.com/kubernetes-sigs/headlamp/pull/9973) | Keeps the isolated desktop `tsc` check explicit about the CommonJS helper API |
 | `9975` | [Pluginctl install isolation, PR #9975](https://github.com/kubernetes-sigs/headlamp/pull/9975) | Prevents a hoisted parent TypeScript from building the local file dependency |
+| `10010` | [Chinese plugin locales, PR #10010](https://github.com/kubernetes-sigs/headlamp/pull/10010) | Loads `zh-Hans` and `zh-Hant` plugin translations when the app is set to Chinese |
 | `1832` | [AI Assistant product identity, PR #1832](https://github.com/headlamp-k8s/plugins/pull/1832) | Temporary legacy host marker for the currently released AI Assistant; remove after that PR ships and use the Headlamp product identity API |
 
 The former carried patches `5681`, `7505`, `7605`, `7683`, `8025`, `8095`,
@@ -88,8 +89,8 @@ generated aggregate, metadata, and integration-test updates.
 
 PR #7505 is now included in the pinned Headlamp main source rather than carried
 as a patch. Refresh the main pin as needed. The remaining patches track the
-open Headlamp PRs above and cover host compatibility, app build/typecheck
-support, install isolation, and theme behavior. Remove each patch after its
+Headlamp PRs above and cover host compatibility, app build/typecheck support,
+install isolation, theme behavior, and plugin translations. Remove each patch after its
 upstream PR merges and the pinned source advances past that merge.
 
 Do not assign local pseudo-numbers to Headlamp changes. Open an upstream
