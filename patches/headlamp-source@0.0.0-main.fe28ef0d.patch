@@ -1,8 +1,18 @@
 diff --git a/source/app/electron/package.test.ts b/source/app/electron/package.test.ts
-index 8a083679544572f56541a4a4dbc465b6e8cec81f..7fa77aaf3c731574fa42a760add893b98eaf5932 100644
+index 8a083679544572f56541a4a4dbc465b6e8cec81f..0995db33339f9c342aec0498281f7947b7f23716 100644
 --- a/source/app/electron/package.test.ts
 +++ b/source/app/electron/package.test.ts
-@@ -89,6 +89,7 @@ describe('desktop package configuration', () => {
+@@ -30,6 +30,9 @@ const packageJson = JSON.parse(
+     linux: {
+       executableName?: string;
+     };
++    win: {
++      extraResources: { from: string; filter?: string[] }[];
++    };
+   };
+   /** Dependency lifecycle scripts explicitly approved by npm. */
+   allowScripts?: Record<string, boolean>;
+@@ -89,6 +92,7 @@ describe('desktop package configuration', () => {
      }
      expect(lockedElectron.hasInstallScript).toBeUndefined();
      expect(packageJson.devDependencies.electron).toBe(`^${lockedElectron.version}`);
@@ -10,6 +20,22 @@ index 8a083679544572f56541a4a4dbc465b6e8cec81f..7fa77aaf3c731574fa42a760add893b9
    });
  
    it('has the Electron binary installed by its explicit install command', () => {
+@@ -183,6 +187,15 @@ describe('desktop package configuration', () => {
+     }
+   );
+ 
++  it('lists no Windows executable individually, so that Electron Builder signs them', () => {
++    // It signs executables copied from a directory, but not files listed individually.
++    const individualFiles = packageJson.build.win.extraResources.filter(({ from }) =>
++      from.endsWith('.exe')
++    );
++
++    expect(individualFiles).toEqual([]);
++  });
++
+   it('derives the Linux executable name from package metadata', () => {
+     expect(packageJson.build.linux.executableName).toBeUndefined();
+   });
 diff --git a/source/app/electron/preload.test.ts b/source/app/electron/preload.test.ts
 index 4d9acd668ee484eb54c8462dc10965fbfe64a161..1676cb5617513353b8dba90441c5531dfffa7d5a 100644
 --- a/source/app/electron/preload.test.ts
@@ -39,11 +65,99 @@ index 623d9a70e4b4d476f7a3b58a02d05011c6c09325..003ae8a9be42fa0aee1a0d36625cc710
    send: (channel: string, data: unknown) => {
      // allowed channels
      const validChannels = [
+diff --git a/source/app/electron/windows-sign.test.ts b/source/app/electron/windows-sign.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7f1a54c8de4183ece605598c495dc9ecf9fffdf
+--- /dev/null
++++ b/source/app/electron/windows-sign.test.ts
+@@ -0,0 +1,62 @@
++/*
++ * Copyright 2025 The Kubernetes Authors
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++import fs from 'node:fs';
++import { createRequire } from 'node:module';
++import os from 'node:os';
++import path from 'node:path';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++
++const require = createRequire(import.meta.url);
++const { default: signWindowsFile } = require('../windows/sign');
++
++describe('Windows signing with a product signer', () => {
++  let directory: string;
++
++  beforeEach(() => {
++    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'headlamp-windows-sign-'));
++    vi.stubEnv('ESRP_PATH', path.join(directory, 'missing-esrp.exe'));
++  });
++
++  afterEach(() => {
++    vi.unstubAllEnvs();
++    fs.rmSync(directory, { recursive: true, force: true });
++  });
++
++  function useSigner(body: string) {
++    const signer = path.join(directory, 'signer.cjs');
++    fs.writeFileSync(signer, `exports.sign = async filePath => { ${body} };`);
++    vi.stubEnv('HEADLAMP_WINDOWS_SIGNER', signer);
++  }
++
++  it('signs with it instead of ESRP, including the uninstaller ESRP skips', async () => {
++    const uninstaller = path.join(directory, '__uninstaller-nsis-headlamp.exe');
++    fs.writeFileSync(uninstaller, 'unsigned');
++    useSigner(`require('node:fs').writeFileSync(filePath, 'signed');`);
++
++    await signWindowsFile({ path: uninstaller });
++
++    expect(fs.readFileSync(uninstaller, 'utf8')).toBe('signed');
++  });
++
++  it('stops packaging when it fails', async () => {
++    useSigner(`throw new Error('signing service unavailable');`);
++
++    await expect(signWindowsFile({ path: 'app.exe' })).rejects.toThrow(
++      'signing service unavailable'
++    );
++  });
++});
 diff --git a/source/app/package.json b/source/app/package.json
-index bdcec5427b09cf22faa2a6e55d38c44ee9fc533c..1eb53b8b9a4a6751c1734f405e24821f2ebc6664 100644
+index bdcec5427b09cf22faa2a6e55d38c44ee9fc533c..17c197d2ffc21793500d52cfdda341a6033e7d13 100644
 --- a/source/app/package.json
 +++ b/source/app/package.json
-@@ -258,6 +258,9 @@
+@@ -145,11 +145,17 @@
+         "nsis"
+       ],
+       "signtoolOptions": {
+-        "sign": "windows/sign.js"
++        "sign": "windows/sign.js",
++        "signingHashAlgorithms": [
++          "sha256"
++        ]
+       },
+       "extraResources": [
+         {
+-          "from": "../backend/headlamp-server.exe"
++          "from": "../backend",
++          "filter": [
++            "headlamp-server.exe"
++          ]
+         }
+       ]
+     },
+@@ -258,6 +264,9 @@
        }
      }
    },
@@ -86,6 +200,41 @@ index 0000000000000000000000000000000000000000..3a30dc7caca623cec9a94a3769f3c432
 + * @returns Coverage plugin consumed by the desktop build.
 + */
 +export function createCoveragePlugin(): unknown;
+diff --git a/source/app/windows/sign.js b/source/app/windows/sign.js
+index 1e50406f1fb32b2e2ef8017e6627426a79954dfd..a3e396d0cdcb7369eb1f5b2ee702f66dad8e1600 100644
+--- a/source/app/windows/sign.js
++++ b/source/app/windows/sign.js
+@@ -17,6 +17,13 @@
+ const { sign, SIGN_OPS } = require('../scripts/esrp');
+ 
+ exports.default = async function (configuration) {
++  // Products built from Headlamp can sign with their own tooling.
++  const productSigner = process.env.HEADLAMP_WINDOWS_SIGNER;
++  if (productSigner) {
++    await require(productSigner).sign(configuration.path);
++    return;
++  }
++
+   const esrpTool = process.env.ESRP_PATH;
+   if (!esrpTool) {
+     // Ignore if the signing tool is not available.
+diff --git a/source/docs/development/app.md b/source/docs/development/app.md
+index 60765d2b8f22fb499048f08c850dd4dfdff8f4c9..6acd9fb60ab6addf232324fe99ead627861e1306 100644
+--- a/source/docs/development/app.md
++++ b/source/docs/development/app.md
+@@ -161,6 +161,12 @@ source revision used to assemble the package:
+ | ------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+ | `HEADLAMP_BUILD_MANIFEST` | `app/app-build-manifest.json`     | Path to the JSON build manifest. The checked-in default configures both Electron packaging and generated frontend metadata.          |
+ | `HEADLAMP_SOURCE_COMMIT`  | Current Git revision or `unknown` | Source revision written to `REACT_APP_HEADLAMP_GIT_VERSION`. Set this when building from packaged source without its Git repository. |
++| `HEADLAMP_WINDOWS_SIGNER` | None                              | Absolute path to a CommonJS module that signs the Windows executables, used instead of the built-in ESRP signing.                    |
++
++The `HEADLAMP_WINDOWS_SIGNER` module must export a `sign(filePath)` function that
++signs the file in place; it can be async. Electron Builder calls it once for each
++Windows executable: those packed into the installer, then the uninstaller and the
++installer itself. Packaging stops if it throws.
+ 
+ The manifest's `product.productName` and `product.version` fields configure the
+ identity displayed by the frontend as well as the packaged desktop app.
 diff --git a/source/frontend/src/components/App/themeSlice.test.tsx b/source/frontend/src/components/App/themeSlice.test.tsx
 index 287a48d5f0bebafb735eb4717866ad8648027d47..afaa30921e044ed0073fb907d7a5dd5b48c2105b 100644
 --- a/source/frontend/src/components/App/themeSlice.test.tsx

@@ -78,6 +78,7 @@ The current stack is pinned to Headlamp main, including merged PR #7505, at
 | `9972` | [Disabled-plugin theme fallback, PR #9972](https://github.com/kubernetes-sigs/headlamp/pull/9972) | Prevents a cached theme from surviving after its plugin is disabled |
 | `9973` | [Desktop coverage declarations, PR #9973](https://github.com/kubernetes-sigs/headlamp/pull/9973) | Keeps the isolated desktop `tsc` check explicit about the CommonJS helper API |
 | `9975` | [Pluginctl install isolation, PR #9975](https://github.com/kubernetes-sigs/headlamp/pull/9975) | Prevents a hoisted parent TypeScript from building the local file dependency |
+| `10008` | [Windows signer for products, PR #10008](https://github.com/kubernetes-sigs/headlamp/pull/10008) | Signs each Windows executable before the installer packs it. Carries the PR through `2a28db6fc2b6c91213fb28c2dcd9511783ba91c2`; its last commit, which stops packaging executables that would skip signing, comes with the first pin that includes the PR |
 | `10010` | [Chinese plugin locales, PR #10010](https://github.com/kubernetes-sigs/headlamp/pull/10010) | Loads `zh-Hans` and `zh-Hant` plugin translations when the app is set to Chinese |
 | `1832` | [AI Assistant product identity, PR #1832](https://github.com/headlamp-k8s/plugins/pull/1832) | Temporary legacy host marker for the currently released AI Assistant; remove after that PR ships and use the Headlamp product identity API |
 
@@ -90,7 +91,7 @@ generated aggregate, metadata, and integration-test updates.
 PR #7505 is now included in the pinned Headlamp main source rather than carried
 as a patch. Refresh the main pin as needed. The remaining patches track the
 Headlamp PRs above and cover host compatibility, app build/typecheck support,
-install isolation, theme behavior, and plugin translations. Remove each patch after its
+install isolation, theme behavior, Windows signing, and plugin translations. Remove each patch after its
 upstream PR merges and the pinned source advances past that merge.
 
 Do not assign local pseudo-numbers to Headlamp changes. Open an upstream

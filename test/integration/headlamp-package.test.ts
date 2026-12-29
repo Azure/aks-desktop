@@ -1462,6 +1462,25 @@ test("AKS desktop crash reports target the AKS Desktop issue form", () => {
   });
 });
 
+test("patched Headlamp lets AKS desktop sign its Windows executables", () => {
+  const { win } = JSON.parse(
+    fs.readFileSync(path.join(HEADLAMP_SOURCE_DIR, "app/package.json"), "utf8"),
+  ).build;
+  assert.equal(win.signtoolOptions.sign, "windows/sign.js");
+  assert.deepEqual(win.signtoolOptions.signingHashAlgorithms, ["sha256"]);
+  // Electron Builder does not sign files listed individually, so the backend needs its directory.
+  assert.deepEqual(win.extraResources, [
+    { from: "../backend", filter: ["headlamp-server.exe"] },
+  ]);
+  assert.match(
+    fs.readFileSync(
+      path.join(HEADLAMP_SOURCE_DIR, "app/windows/sign.js"),
+      "utf8",
+    ),
+    /HEADLAMP_WINDOWS_SIGNER/,
+  );
+});
+
 for (const [platform, platformKey] of [
   ["win32", "win"],
   ["darwin", "mac"],
