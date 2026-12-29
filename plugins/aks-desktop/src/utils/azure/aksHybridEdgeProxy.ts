@@ -75,6 +75,30 @@ export async function startProxy(target: ProxyTarget): Promise<StartProxyResult>
   }
 }
 
+/** Asks a cluster's API server for its version through Headlamp. */
+async function requestClusterVersion(clusterName: string, signal: AbortSignal): Promise<void> {
+  try {
+    await ApiProxy.clusterRequest('/version', {
+      cluster: clusterName,
+      isJSON: true,
+      autoLogoutOnAuthError: false,
+      signal,
+    });
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== 'ClusterPreparationPendingError') {
+      throw error;
+    }
+    // Headlamp re-runs the pre-open hook when an open cluster's address changes, and rejects
+    // requests to that cluster until the hook finishes, including the hook's own probe.
+    await ApiProxy.request(
+      `/clusters/${encodeURIComponent(clusterName)}/version`,
+      { isJSON: true, signal },
+      false,
+      false
+    );
+  }
+}
+
 /**
  * Probes whether a cluster is reachable through Headlamp by asking the API
  * server for its version. This is the source of truth for whether the proxy is
@@ -101,12 +125,7 @@ export async function checkClusterReachable(
   signal?.addEventListener('abort', abort, { once: true });
 
   try {
-    await ApiProxy.clusterRequest('/version', {
-      cluster: clusterName,
-      isJSON: true,
-      autoLogoutOnAuthError: false,
-      signal: controller.signal,
-    });
+    await requestClusterVersion(clusterName, controller.signal);
     return { success: true };
   } catch (error) {
     throwIfAborted(signal);
