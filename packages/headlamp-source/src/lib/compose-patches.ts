@@ -11,7 +11,7 @@ const path = require('node:path');
 const PACKAGE_NAME: string = '@headlamp-k8s/headlamp-source';
 const PATCH_RECEIPT = '.headlamp-patch-integrity';
 const SERIES_ENTRY_PATTERN =
-  /^(\d{4}[a-z]?) (source|package) ((\d{4}[a-z]?)-[a-z0-9]+(?:-[a-z0-9]+)*\.patch)$/;
+  /^(\d{4,}[a-z]?) (source|package) ((\d{4,}[a-z]?)-[a-z0-9]+(?:-[a-z0-9]+)*\.patch)$/;
 
 /**
  * Reads and parses a JSON file.
@@ -172,7 +172,7 @@ function parsePatchSeries(value) {
     if (
       !match ||
       match[1] !== match[4] ||
-      match[1] <= previousLabel
+      match[1].localeCompare(previousLabel, 'en', { numeric: true }) <= 0
     ) {
       throw new Error(`Invalid Headlamp patch series entry: ${line}`);
     }
