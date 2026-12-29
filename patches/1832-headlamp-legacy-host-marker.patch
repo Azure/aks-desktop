@@ -1,0 +1,45 @@
+From 92a4215fdd71cfadfac41e989d201b39227041c2 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
+Date: Mon, 28 Dec 2026 12:19:23 -0500
+Subject: [PATCH] app: Preserve legacy downstream host marker
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Expose the existing inert host marker from Headlamp desktopApi and assert that it does not invoke privileged IPC. This lets downstream products detect AKS Desktop without broadening the capability surface.
+
+Signed-off-by: René Dudfield <renedudfield@microsoft.com>
+---
+ app/electron/preload.test.ts | 5 +++++
+ app/electron/preload.ts      | 2 ++
+ 2 files changed, 7 insertions(+)
+
+diff --git a/app/electron/preload.test.ts b/app/electron/preload.test.ts
+index 4d9acd668..1676cb561 100644
+--- a/app/electron/preload.test.ts
++++ b/app/electron/preload.test.ts
+@@ -59,6 +59,11 @@ describe('desktop preload API', () => {
+     expect(desktopApi.platform).toBe(process.platform);
+   });
+ 
++  it('exposes the AKS compatibility marker without invoking IPC', () => {
++    expect(desktopApi.registerAKSCluster()).toBeUndefined();
++    expect(electronMocks.invoke).not.toHaveBeenCalled();
++  });
++
+   it('registers an AKS cluster through a dedicated IPC request', async () => {
+     electronMocks.invoke.mockResolvedValue({ success: true, message: 'registered' });
+ 
+diff --git a/app/electron/preload.ts b/app/electron/preload.ts
+index 623d9a70e..003ae8a9b 100644
+--- a/app/electron/preload.ts
++++ b/app/electron/preload.ts
+@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld('desktopApi', {
+     capabilitySecret: string
+   ): Promise<StartProxyResult> =>
+     ipcRenderer.invoke('start-cluster-proxy', { ...target, capabilitySecret }),
++  // Compatibility marker used by AI Assistant to identify AKS Desktop.
++  registerAKSCluster: () => undefined,
+   send: (channel: string, data: unknown) => {
+     // allowed channels
+     const validChannels = [

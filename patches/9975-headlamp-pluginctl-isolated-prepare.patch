@@ -1,0 +1,193 @@
+From aca22473bf2348d9d982fe598c45e08858e0c3f1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
+Date: Mon, 28 Dec 2026 12:19:23 -0500
+Subject: [PATCH] app: Use pluginctl local TypeScript during prepare
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Why: Parent-workspace resolution can compile pluginctl with an incompatible
+TypeScript version during package preparation.
+
+What: Resolve TypeScript from pluginctl's own `node_modules`, approve only
+Electron lifecycle execution, and extract the prepare command for tests.
+
+Design: Skip when no local compiler exists and propagate actual compiler
+failures without a success-shaped fallback.
+
+Downstream: Consumers use pluginctl's reviewed compiler while the desktop
+app keeps only the required Electron lifecycle permission.
+
+Compatibility: Normal builds use the same compiler. Missing local compilers
+retain the existing no-op behavior.
+
+Validation: Four prepare tests, pluginctl tests on Node 22, app package
+tests, and app TypeScript checks passed.
+
+Signed-off-by: René Dudfield <renedudfield@microsoft.com>
+---
+ app/electron/package.test.ts               |  1 +
+ app/package.json                           |  3 ++
+ plugins/pluginctl/package.json             |  5 +-
+ plugins/pluginctl/scripts/prepare.cjs      | 32 +++++++++++
+ plugins/pluginctl/scripts/prepare.test.cjs | 63 ++++++++++++++++++++++
+ 5 files changed, 102 insertions(+), 2 deletions(-)
+ create mode 100644 plugins/pluginctl/scripts/prepare.cjs
+ create mode 100644 plugins/pluginctl/scripts/prepare.test.cjs
+
+diff --git a/app/electron/package.test.ts b/app/electron/package.test.ts
+index 8a0836795..7fa77aaf3 100644
+--- a/app/electron/package.test.ts
++++ b/app/electron/package.test.ts
+@@ -89,6 +89,7 @@ describe('desktop package configuration', () => {
+     }
+     expect(lockedElectron.hasInstallScript).toBeUndefined();
+     expect(packageJson.devDependencies.electron).toBe(`^${lockedElectron.version}`);
++    expect(packageJson.allowScripts).toEqual({ electron: true });
+   });
+ 
+   it('has the Electron binary installed by its explicit install command', () => {
+diff --git a/app/package.json b/app/package.json
+index 7394306f1..9f3e2cae9 100644
+--- a/app/package.json
++++ b/app/package.json
+@@ -261,6 +261,9 @@
+       }
+     }
+   },
++  "allowScripts": {
++    "electron": true
++  },
+   "optionalDependencies": {
+     "dmg-license": "^1.0.11"
+   }
+diff --git a/plugins/pluginctl/package.json b/plugins/pluginctl/package.json
+index 4a7af25dd..a0b927775 100644
+--- a/plugins/pluginctl/package.json
++++ b/plugins/pluginctl/package.json
+@@ -17,7 +17,7 @@
+   "private": false,
+   "scripts": {
+     "test": "npm run build:tests && node dist/test-pluginctl.js",
+-    "prepare": "node -e \"let t;try{t=require.resolve('typescript/bin/tsc')}catch(e){if(e.code==='MODULE_NOT_FOUND')process.exit(0);throw e}require('fs').rmSync('dist',{recursive:true,force:true});require('child_process').execFileSync(process.execPath,[t,'-p','tsconfig.build.json'],{stdio:'inherit'})\"",
++    "prepare": "node scripts/prepare.cjs",
+     "prepack": "npm run build",
+     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && node node_modules/typescript/bin/tsc -p tsconfig.build.json",
+     "build:tests": "npm run build && node node_modules/typescript/bin/tsc -p tsconfig.json",
+@@ -51,7 +51,8 @@
+   "files": [
+     "dist",
+     "README.md",
+-    "package.json"
++    "package.json",
++    "scripts/prepare.cjs"
+   ],
+   "dependencies": {
+     "ajv": "^8.18.0",
+diff --git a/plugins/pluginctl/scripts/prepare.cjs b/plugins/pluginctl/scripts/prepare.cjs
+new file mode 100644
+index 000000000..fd8a3e29e
+--- /dev/null
++++ b/plugins/pluginctl/scripts/prepare.cjs
+@@ -0,0 +1,32 @@
++#!/usr/bin/env node
++
++const { execFileSync } = require('node:child_process');
++const fs = require('node:fs');
++const path = require('node:path');
++
++/**
++ * Resolves and runs the TypeScript compiler installed in pluginctl itself.
++ *
++ * @param cwd - pluginctl package directory.
++ * @param run - Injected command runner, primarily for tests.
++ * @returns `true` when the build ran and `false` when the compiler is absent.
++ */
++function prepare(cwd = process.cwd(), run = execFileSync) {
++  const compiler = path.join(cwd, 'node_modules', 'typescript', 'bin', 'tsc');
++  if (!fs.existsSync(compiler)) {
++    return false;
++  }
++
++  fs.rmSync(path.join(cwd, 'dist'), { recursive: true, force: true });
++  run(process.execPath, [compiler, '-p', 'tsconfig.build.json'], {
++    cwd,
++    stdio: 'inherit',
++  });
++  return true;
++}
++
++if (require.main === module) {
++  prepare();
++}
++
++module.exports = { prepare };
+diff --git a/plugins/pluginctl/scripts/prepare.test.cjs b/plugins/pluginctl/scripts/prepare.test.cjs
+new file mode 100644
+index 000000000..8c5efc741
+--- /dev/null
++++ b/plugins/pluginctl/scripts/prepare.test.cjs
+@@ -0,0 +1,63 @@
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const os = require('node:os');
++const path = require('node:path');
++const test = require('node:test');
++const { prepare } = require('./prepare.cjs');
++
++function fixture(t) {
++  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pluginctl-prepare-'));
++  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
++  return cwd;
++}
++
++test('skips prepare when pluginctl has no local compiler', t => {
++  const cwd = fixture(t);
++  assert.equal(prepare(cwd), false);
++});
++
++test('package includes the prepare script needed after packing', () => {
++  const packageJson = require('../package.json');
++  assert.ok(packageJson.files.includes('scripts/prepare.cjs'));
++});
++
++test('uses the package-local compiler instead of an ancestor', t => {
++  const parent = fixture(t);
++  const cwd = path.join(parent, 'pluginctl');
++  fs.mkdirSync(cwd);
++  fs.mkdirSync(path.join(cwd, 'node_modules/typescript/bin'), { recursive: true });
++  fs.mkdirSync(path.join(parent, 'node_modules/typescript/bin'), { recursive: true });
++  fs.writeFileSync(path.join(parent, 'node_modules/typescript/bin/tsc'), 'ancestor');
++  const compiler = path.join(cwd, 'node_modules/typescript/bin/tsc');
++  fs.writeFileSync(compiler, 'local');
++  fs.writeFileSync(path.join(cwd, 'tsconfig.build.json'), '{}');
++  let invocation;
++
++  assert.equal(
++    prepare(cwd, (command, args, options) => {
++      invocation = { command, args, options };
++    }),
++    true
++  );
++  assert.equal(invocation.command, process.execPath);
++  assert.deepEqual(invocation.args, [compiler, '-p', 'tsconfig.build.json']);
++  assert.equal(invocation.options.cwd, cwd);
++});
++
++test('removes dist and propagates compiler failures', t => {
++  const cwd = fixture(t);
++  fs.mkdirSync(path.join(cwd, 'dist'), { recursive: true });
++  fs.writeFileSync(path.join(cwd, 'dist/old.js'), 'old');
++  fs.mkdirSync(path.join(cwd, 'node_modules/typescript/bin'), { recursive: true });
++  fs.writeFileSync(path.join(cwd, 'node_modules/typescript/bin/tsc'), 'local');
++  fs.writeFileSync(path.join(cwd, 'tsconfig.build.json'), '{}');
++
++  assert.throws(
++    () =>
++      prepare(cwd, () => {
++        throw new Error('compiler failed');
++      }),
++    /compiler failed/
++  );
++  assert.equal(fs.existsSync(path.join(cwd, 'dist')), false);
++});

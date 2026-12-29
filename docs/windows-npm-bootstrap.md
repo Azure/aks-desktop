@@ -116,9 +116,11 @@ measured speedup.
 ### Installed Headlamp dependency cache
 
 The [Headlamp cache action](../.github/actions/cache-headlamp-dependencies/action.yml)
-now separately caches the installed frontend and Electron app dependency trees
-on both native Windows architectures. The frontend cache represents the existing
-`npm ci --omit=dev` install; the app cache represents the full clean install.
+separately caches the installed frontend, Electron app, and local `pluginctl`
+dependency trees on both native Windows architectures. The frontend group
+represents the existing `npm ci --omit=dev` install. The app and `pluginctl`
+groups together represent the full app lifecycle install, including
+`pluginctl`'s local TypeScript compiler.
 
 Root `npm ci` still runs its normal lifecycle hooks and materializes/patches the
 source package. On Windows only, `HEADLAMP_DEFER_DESKTOP_INSTALL=true` defers the
@@ -136,10 +138,12 @@ The cache-input command requires `GITHUB_OUTPUT` and a 64-character hexadecimal
 policy fingerprint, then appends the complete key and multiline paths used
 unchanged by restore and save.
 
-Unless restoration confirms an exact hit, both trees are discarded. Even on a
-hit, both clean-install markers and their installation context must match before
-either `npm ci` is skipped. A failed replacement invalidates the completed-target
-record. Each project and dependency path is checked through symlinks/junctions
+Unless restoration confirms an exact hit, all three dependency trees are
+discarded. Even on a hit, every clean-install marker and its installation context
+must match before its owning `npm ci` is skipped. If `pluginctl` is incomplete,
+the app install reruns so its lifecycle can restore that local tree. A failed
+replacement invalidates the completed-target record. Each project and dependency
+path is checked through symlinks/junctions
 before cleanup, installation, or cache-path output; an escaping path fails rather
 than touching dependencies outside the consumer project. Installation repeats
 this validation immediately before each step, after earlier lifecycle callbacks
@@ -147,12 +151,44 @@ have returned, including when reuse is disabled. This protects the installer's
 own operations; it does not sandbox lifecycle scripts or eliminate concurrent
 filesystem races. Backend compilation still runs with the existing Go cache.
 
+The restored snapshot is probed after reuse. If its markers match but a native
+payload is missing, the action discards all three confined dependency trees and
+performs one clean install. The discard still rejects escaping paths before
+deleting anything. A mandatory second verification then fails the job unless the
+rebuilt snapshot is complete; recovery is never repeated in a retry loop.
+
 New caches are verified and saved immediately after successful installation,
 before packaging can mutate native dependencies. Verification loads Rsbuild's
 Rspack platform binding and runs an esbuild transform in a fresh Node process;
-missing native build payloads fail before the immutable snapshot is saved.
-Neither incomplete installs nor build-mutated trees are saved as clean snapshots.
-The same event-ref checkout boundary applies, and Dependabot covers both cache actions.
+missing native build payloads fail before a cold snapshot is saved. A recovered
+exact-cache hit remains immutable and is repaired only for that run. Neither
+incomplete installs nor build-mutated trees are saved as clean snapshots. The
+same event-ref checkout boundary applies, and Dependabot covers both cache actions.
+
+### Security properties
+
+The installed Headlamp cache is not a trust boundary for arbitrary dependencies.
+Source and package inputs remain repository-owned, the Headlamp commit and
+aggregate patch are pinned and fingerprinted, and the generated patch integrity
+is verified before installation. Cache reuse requires exact dependency, runtime,
+target, configuration, and marker identities for each frontend, app, and
+`pluginctl` tree. Paths are checked through symlinks and junctions before reads,
+cleanup, installation, or cache output so an escaping path fails closed.
+
+Build downloads accept only HTTP(S), bound redirects and inactivity time, retry
+only transient request/stream/HTTP failures, remove partial output between
+attempts, and retain the existing artifact checksum verification. The NSIS
+container pull is bounded to four attempts with explicit backoff. These controls
+reduce network and cache denial-of-service risk; they do not sandbox npm
+lifecycle scripts or defend against a compromised pin, registry, checksum, or
+repository. Concurrent filesystem replacement is also outside the cache
+confinement guarantee and requires a trusted build worker.
+
+Packaged desktop proxy operations remain capability-protected in the Electron
+main process. The AKS `desktopApi` marker is inert; an invalid or missing
+capability must be rejected before provider validation or process startup.
+The packaged Electron e2e suite verifies both the compatibility marker and this
+capability rejection against the assembled application.
 
 Real frontend/app installs were restored across a root-clean-install round trip
 locally; both subsequent `npm ci` calls were skipped. Backend compilation was

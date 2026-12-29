@@ -62,7 +62,10 @@ if [ "$ACTUAL_SHA256" != "$SOURCE_SHA256" ]; then
 	exit 1
 fi
 
-# No reusable build container, custom image, writable source tree or package cache.
+# Pull before running so registry throttling can be retried without re-entering the build.
+sh "$RECIPE/retry-docker-pull.sh" "$IMAGE"
+
+# No reusable custom image, writable source tree or package cache.
 docker run --rm --platform linux/amd64 \
 	--mount "type=bind,src=$RECIPE,dst=/recipe,readonly" \
 	--mount "type=bind,src=$TEMP/nsis-3.04-src.tar.bz2,dst=/src/nsis-3.04-src.tar.bz2,readonly" \

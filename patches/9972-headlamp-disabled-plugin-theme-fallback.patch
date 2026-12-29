@@ -1,0 +1,180 @@
+From 2e7cdb05b8ad20ed7de131fd3b7e9e362529aac0 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ren=C3=A9=20Dudfield?= <renedudfield@microsoft.com>
+Date: Mon, 28 Dec 2026 12:18:10 -0500
+Subject: [PATCH] frontend: Clear themes removed with plugins
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Why: A plugin-provided automatic theme can survive after that plugin is
+disabled, leaving the renderer and splash cache pointed at a missing theme.
+
+What: Validate active and automatic themes, clear stale splash cache data,
+and add reducer and hook regressions for fallback and no-op paths.
+
+Design: Reuse existing automatic-theme storage and the normal fallback
+resolver rather than adding a plugin-disable lifecycle.
+
+Downstream: Branded Headlamp consumers fall back to an available configured
+theme after plugin removal without keeping stale cached colors.
+
+Compatibility: Registered themes and preferences are unchanged. Only a
+missing plugin theme takes the fallback path.
+
+Validation: Theme slice tests passed 33 cases.
+
+Signed-off-by: René Dudfield <renedudfield@microsoft.com>
+---
+ .../src/components/App/themeSlice.test.tsx    | 55 ++++++++++++++++++-
+ frontend/src/components/App/themeSlice.ts     | 23 +++-----
+ 2 files changed, 61 insertions(+), 17 deletions(-)
+
+diff --git a/frontend/src/components/App/themeSlice.test.tsx b/frontend/src/components/App/themeSlice.test.tsx
+index 287a48d5f..afaa30921 100644
+--- a/frontend/src/components/App/themeSlice.test.tsx
++++ b/frontend/src/components/App/themeSlice.test.tsx
+@@ -14,7 +14,10 @@
+  * limitations under the License.
+  */
+ 
++import { configureStore } from '@reduxjs/toolkit';
++import { renderHook } from '@testing-library/react';
+ import React from 'react';
++import { Provider } from 'react-redux';
+ import { vi } from 'vitest';
+ import {
+   AUTOMATIC_THEME_PREFERENCE_KEY,
+@@ -23,7 +26,7 @@ import {
+   PREFERRED_LIGHT_THEME_KEY,
+ } from '../../lib/themes';
+ import { AppLogoProps, AppLogoType } from './AppLogo';
+-import { darkTheme } from './defaultAppThemes';
++import defaultAppThemes, { darkTheme } from './defaultAppThemes';
+ import themeReducer, {
+   applyAdminTheme,
+   applyBackendThemeConfig,
+@@ -35,6 +38,7 @@ import themeReducer, {
+   setPluginDefaultTheme,
+   setTheme,
+   themeSlice,
++  useCurrentAppTheme,
+ } from './themeSlice';
+ 
+ describe('themeSlice', () => {
+@@ -240,6 +244,27 @@ describe('themeSlice', () => {
+       expect(actual.name).toEqual('Dark');
+     });
+ 
++    it('keeps a registered selected theme when no automatic theme is stored', () => {
++      const state = { ...initialState, name: 'Dark' };
++
++      const actual = themeReducer(state, ensureValidThemeName());
++
++      expect(actual).toBe(state);
++      expect(localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY)).toBeNull();
++    });
++
++    it('falls back when an automatic plugin theme is no longer registered', () => {
++      localStorage.setItem(AUTOMATIC_THEME_PREFERENCE_KEY, 'Removed Plugin Theme');
++      localStorage.setItem(PREFERRED_LIGHT_THEME_KEY, 'Lights Out');
++      localStorage.setItem(PREFERRED_DARK_THEME_KEY, 'Lights Out');
++      const state = { ...initialState, name: 'Light' };
++
++      const actual = themeReducer(state, ensureValidThemeName());
++
++      expect(actual.name).toEqual('Lights Out');
++      expect(localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY)).toEqual('Lights Out');
++    });
++
+     it('applies a dropdown choice made after a plugin default is applied', () => {
+       const configuredState = themeReducer(initialState, applyBackendThemeConfig(configured));
+       const withDefault = themeReducer(configuredState, setPluginDefaultTheme('product'));
+@@ -293,6 +318,34 @@ describe('themeSlice', () => {
+     });
+   });
+ 
++  describe('useCurrentAppTheme', () => {
++    it.each([
++      { themeName: 'Dark', expected: 'Dark' },
++      { themeName: 'Removed Plugin Theme', expected: defaultAppThemes[0].name },
++    ])('does not restore a stale cached theme for $themeName', ({ themeName, expected }) => {
++      localStorage.setItem(
++        'cached-current-theme',
++        JSON.stringify({ name: 'Removed Plugin Theme', base: 'dark' })
++      );
++      const store = configureStore({
++        reducer: { theme: themeReducer },
++        preloadedState: {
++          theme: { ...initialState, name: themeName },
++        },
++      });
++      const wrapper = ({ children }: React.PropsWithChildren) => (
++        <Provider store={store}>{children}</Provider>
++      );
++
++      const { result } = renderHook(() => useCurrentAppTheme(), { wrapper });
++
++      expect(result.current.name).toEqual(expected);
++      expect(JSON.parse(localStorage.getItem('cached-current-theme') ?? 'null')?.name).not.toBe(
++        'Removed Plugin Theme'
++      );
++    });
++  });
++
+   describe('applyAdminTheme', () => {
+     beforeEach(() => {
+       localStorage.clear();
+diff --git a/frontend/src/components/App/themeSlice.ts b/frontend/src/components/App/themeSlice.ts
+index 2baad6495..de3883008 100644
+--- a/frontend/src/components/App/themeSlice.ts
++++ b/frontend/src/components/App/themeSlice.ts
+@@ -18,6 +18,7 @@ import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+ import { useSelector } from 'react-redux';
+ import { AppTheme } from '../../lib/AppTheme';
+ import {
++  AUTOMATIC_THEME_PREFERENCE_KEY,
+   clearSystemTheme,
+   getThemeName,
+   getUserSelectedThemeName,
+@@ -130,10 +131,12 @@ const themeSlice = createSlice({
+         setAutomaticTheme(action.payload);
+       }
+     },
+-    /** Checks if the selected theme name doesn't exist anymore and sets a fallback */
++    /** Falls back when either the selected or automatic theme is no longer registered. */
+     ensureValidThemeName(state) {
+       const existingTheme = state.appThemes.find(it => it.name === state.name);
+-      if (!existingTheme) {
++      const automaticTheme = localStorage.getItem(AUTOMATIC_THEME_PREFERENCE_KEY);
++      const automaticThemeExists = state.appThemes.some(it => it.name === automaticTheme);
++      if (!existingTheme || (automaticTheme && !automaticThemeExists)) {
+         // Remove cached theme name so that getThemeName returns theme that
+         // preferred by OS and not the cached name
+         setAppTheme('');
+@@ -193,24 +196,12 @@ export const useCurrentAppTheme = () => {
+   }
+   const allThemes = useAppThemes();
+ 
+-  let currentTheme = allThemes.find(it => it.name === themeName);
++  const currentTheme = allThemes.find(it => it.name === themeName);
+ 
+   if (currentTheme) {
+     localStorage.setItem(currentThemeCacheKey, JSON.stringify(currentTheme));
+   } else {
+-    // Try to load cached theme
+-    const cachedThemeRaw = localStorage.getItem(currentThemeCacheKey);
+-    if (cachedThemeRaw) {
+-      try {
+-        const cachedTheme = JSON.parse(cachedThemeRaw) as AppTheme | undefined;
+-
+-        if (cachedTheme && cachedTheme?.name === themeName) {
+-          currentTheme = cachedTheme;
+-        }
+-      } catch (e) {
+-        console.debug('Failed to parse cached theme from localStorage:', e);
+-      }
+-    }
++    localStorage.removeItem(currentThemeCacheKey);
+   }
+ 
+   return currentTheme ?? defaultAppThemes[0];
