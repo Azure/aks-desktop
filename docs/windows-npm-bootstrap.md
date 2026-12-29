@@ -151,12 +151,19 @@ have returned, including when reuse is disabled. This protects the installer's
 own operations; it does not sandbox lifecycle scripts or eliminate concurrent
 filesystem races. Backend compilation still runs with the existing Go cache.
 
+The restored snapshot is probed after reuse. If its markers match but a native
+payload is missing, the action discards all three confined dependency trees and
+performs one clean install. The discard still rejects escaping paths before
+deleting anything. A mandatory second verification then fails the job unless the
+rebuilt snapshot is complete; recovery is never repeated in a retry loop.
+
 New caches are verified and saved immediately after successful installation,
 before packaging can mutate native dependencies. Verification loads Rsbuild's
 Rspack platform binding and runs an esbuild transform in a fresh Node process;
-missing native build payloads fail before the immutable snapshot is saved.
-Neither incomplete installs nor build-mutated trees are saved as clean snapshots.
-The same event-ref checkout boundary applies, and Dependabot covers both cache actions.
+missing native build payloads fail before a cold snapshot is saved. A recovered
+exact-cache hit remains immutable and is repaired only for that run. Neither
+incomplete installs nor build-mutated trees are saved as clean snapshots. The
+same event-ref checkout boundary applies, and Dependabot covers both cache actions.
 
 ### Security properties
 

@@ -29,6 +29,21 @@ runs:
         HEADLAMP_REUSE_DESKTOP_DEPENDENCIES: 'true'
       run: npm run headlamp:install
 
+    - name: Probe Headlamp dependency snapshot
+      id: headlamp-cache-probe
+      continue-on-error: true
+      shell: bash
+      run: npm run headlamp:install -- --verify-cache
+
+    - name: Recover Headlamp dependencies after failed probe
+      if: steps.headlamp-cache-probe.outcome == 'failure'
+      shell: bash
+      env:
+        HEADLAMP_REUSE_DESKTOP_DEPENDENCIES: 'true'
+      run: |
+        npm run headlamp:install -- --discard-cache
+        npm run headlamp:install
+
     - name: Verify Headlamp dependency snapshot
       shell: bash
       run: npm run headlamp:install -- --verify-cache

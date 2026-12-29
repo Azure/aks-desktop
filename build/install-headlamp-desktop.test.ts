@@ -629,6 +629,58 @@ test("Headlamp cache reinstalls the app when pluginctl dependencies are missing"
   );
 });
 
+test("Headlamp cache recovery rebuilds marker-valid trees after a native probe failure", (t) => {
+  const fixture = desktopCacheFixture(t);
+  installHeadlampDesktopDependencies(
+    fixture.sourceDir,
+    fixture.runStep,
+    fixture.options,
+  );
+  verifyHeadlampDependencyCache(
+    fixture.sourceDir,
+    fixture.rootDir,
+    fixture.env,
+  );
+  fs.rmSync(
+    path.join(fixture.sourceDir, "app/node_modules/esbuild/platform-binary"),
+  );
+  fixture.commands.length = 0;
+
+  installHeadlampDesktopDependencies(
+    fixture.sourceDir,
+    fixture.runStep,
+    fixture.options,
+  );
+  assert.deepEqual(fixture.commands, [".:run backend:build"]);
+  assert.throws(
+    () =>
+      verifyHeadlampDependencyCache(
+        fixture.sourceDir,
+        fixture.rootDir,
+        fixture.env,
+      ),
+    /Headlamp native build dependencies failed to load/,
+  );
+
+  discardHeadlampDependencyCache(fixture.sourceDir, fixture.rootDir);
+  fixture.commands.length = 0;
+  installHeadlampDesktopDependencies(fixture.sourceDir, fixture.runStep, {
+    ...fixture.options,
+    reuseDependencies: true,
+  });
+  verifyHeadlampDependencyCache(
+    fixture.sourceDir,
+    fixture.rootDir,
+    fixture.env,
+  );
+
+  assert.deepEqual(fixture.commands, [
+    "frontend:ci --prefer-offline --no-audit --no-fund --omit=dev",
+    ".:run backend:build",
+    "app:ci --prefer-offline --no-audit --no-fund --workspaces=false --install-links=false",
+  ]);
+});
+
 test("real app lifecycle restores a missing pluginctl cache after a cache hit", (t) => {
   const rootDir = fs.mkdtempSync(
     path.join(os.tmpdir(), "headlamp-live-cache-"),
