@@ -235,6 +235,209 @@ index 2baad64959466e6cca470bbecf7692b880fa9033..de38830084a6a5823da70dcafb400a26
    }
  
    return currentTheme ?? defaultAppThemes[0];
+diff --git a/source/frontend/src/plugin/pluginI18n.test.ts b/source/frontend/src/plugin/pluginI18n.test.ts
+index cebcee1a77a53f1be06d1c2e2b0d7aae24fdb666..74bae55048396dbe8be2d167d8e8547479e2d910 100644
+--- a/source/frontend/src/plugin/pluginI18n.test.ts
++++ b/source/frontend/src/plugin/pluginI18n.test.ts
+@@ -234,6 +234,12 @@ describe('pluginI18n', () => {
+       });
+     }
+ 
++    function requestedLocales(plugin: string) {
++      return localeUrls(fetchSpy)
++        .filter(url => url.includes(`/plugins/${plugin}/`))
++        .map(url => url.split('/').at(-2));
++    }
++
+     beforeEach(() => setAppLanguage('en'));
+ 
+     afterEach(() => {
+@@ -928,6 +934,90 @@ describe('pluginI18n', () => {
+       );
+     });
+ 
++    it('loads zh-Hans files for zh at startup', async () => {
++      serveTranslations({ en: { Hello: 'Hello' }, 'zh-Hans': { Hello: '你好' } });
++      setAppLanguage('zh');
++      await initializePluginI18n(
++        'zh-hans-plugin',
++        { name: 'zh-hans-plugin', headlamp: { i18n: ['en', 'zh-Hans', 'zh-Hant'] } },
++        '/plugins/zh-hans-plugin'
++      );
++
++      const t = await getPluginTranslation('zh-hans-plugin');
++
++      expect(t('Hello')).toBe('你好');
++      expect(requestedLocales('zh-hans-plugin')).toEqual(['zh-Hans', 'en']);
++    });
++
++    it('loads zh-Hant files for zh-TW and waits for its zh-Hans fallback', async () => {
++      let releaseHans: () => void = () => {};
++      const hansHeld = new Promise<void>(resolve => (releaseHans = resolve));
++      fetchSpy.mockImplementation(async (url: string) => {
++        if (String(url).includes('/locales/zh-Hans/')) {
++          await hansHeld;
++          return { ok: true, status: 200, json: async () => ({ Region: '地区' }) };
++        }
++        if (String(url).includes('/locales/zh-Hant/')) {
++          return { ok: true, status: 200, json: async () => ({ Hello: '您好' }) };
++        }
++        return { ok: true, status: 200, json: async () => ({ Hello: 'Hello' }) };
++      });
++      await initializePluginI18n(
++        'zh-hant-plugin',
++        { name: 'zh-hant-plugin', headlamp: { i18n: ['en', 'zh-Hans', 'zh-Hant'] } },
++        '/plugins/zh-hant-plugin'
++      );
++      const { result, rerender } = renderHook(() => useTranslation('zh-hant-plugin'));
++      await waitFor(() => expect(result.current.ready).toBe(true));
++
++      setAppLanguage('zh-TW');
++      i18next.languages = ['zh-TW', 'zh', 'en'];
++      await changePluginLanguage('zh-TW');
++      rerender();
++      try {
++        expect(result.current.ready).toBe(false);
++      } finally {
++        releaseHans();
++      }
++
++      await waitFor(() => expect(result.current.ready).toBe(true));
++      expect(result.current.t('Hello')).toBe('您好');
++      expect(result.current.t('Region')).toBe('地区');
++    });
++
++    it.each([
++      { declared: ['zh', 'zh-Hans', 'zh-Hant'], requested: ['zh-Hant', 'zh'] },
++      { declared: ['zh-TW', 'zh-Hant', 'zh-Hans'], requested: ['zh-TW', 'zh-Hans'] },
++    ])('prefers an exact match among $declared', async ({ declared, requested }) => {
++      const plugin = `exact-${requested[0]}-plugin`;
++      setAppLanguage('zh-TW');
++      i18next.languages = ['zh-TW', 'zh', 'en'];
++      await initializePluginI18n(
++        plugin,
++        { name: plugin, headlamp: { i18n: declared } },
++        `/plugins/${plugin}`
++      );
++      await getPluginTranslation(plugin);
++
++      expect(requestedLocales(plugin)).toEqual(requested);
++    });
++
++    it('matches languages other than Chinese exactly', async () => {
++      await initializePluginI18n(
++        'other-languages-plugin',
++        { name: 'other-languages-plugin', headlamp: { i18n: ['fr', 'pt', 'zh-Hans'] } },
++        '/plugins/other-languages-plugin'
++      );
++
++      for (const language of ['zh', 'fr', 'pt-BR']) {
++        setAppLanguage(language);
++        await changePluginLanguage(language);
++      }
++
++      // The plugin's regionless `pt` must not be picked up for `pt-BR`.
++      expect(requestedLocales('other-languages-plugin')).toEqual(['zh-Hans', 'fr']);
++    });
++
+     it('starts a translator kept from before startup in the current language', async () => {
+       // Asked for before the plugin's translations were set up, so it starts
+       // out returning keys and picks up the instance once it exists.
+diff --git a/source/frontend/src/plugin/pluginI18n.ts b/source/frontend/src/plugin/pluginI18n.ts
+index 9612e633c03ed10a03a71a753e4902a6a572c4b2..a2e2ca12355426cbb0b23e8718dae1b8dd0edee3 100644
+--- a/source/frontend/src/plugin/pluginI18n.ts
++++ b/source/frontend/src/plugin/pluginI18n.ts
+@@ -53,6 +53,15 @@ const pluginPaths: { [pluginName: string]: string } = Object.create(null);
+ /** Locales each plugin declares, keyed by package name. */
+ const pluginSupportedLocales: { [pluginName: string]: string[] } = Object.create(null);
+ 
++/**
++ * Other names plugins use for the app's Chinese locales. Listed rather than
++ * inferred, so that `pt`, `pt-BR` and `pt-PT` stay distinct.
++ */
++const pluginLocaleAliases: { [appLocale: string]: string } = {
++  zh: 'zh-Hans',
++  'zh-TW': 'zh-Hant',
++};
++
+ /**
+  * In-flight locale loads, keyed by `${pluginName}:${locale}`. Sharing these
+  * promises avoids duplicate requests from callers reacting to one switch.
+@@ -80,6 +89,17 @@ const languageRequestVersions: { [pluginName: string]: number } = Object.create(
+ /** Callbacks waiting for a newer request for each plugin. */
+ const languageRequestWaiters: { [pluginName: string]: Set<() => void> } = Object.create(null);
+ 
++/**
++ * Find the name a plugin declares for an app locale, preferring an exact match.
++ *
++ * @param declared The locales the plugin declares.
++ * @param locale The app locale.
++ * @returns The plugin's name for the locale, or undefined when it has none.
++ */
++function findDeclaredLocale(declared: string[] | undefined, locale: string): string | undefined {
++  return [locale, pluginLocaleAliases[locale]].find(name => declared?.includes(name));
++}
++
+ /**
+  * Load a plugin's translations from beside its package.json.
+  *
+@@ -112,6 +132,7 @@ async function loadPluginTranslations(
+  * @param instance The plugin's i18next instance.
+  * @param pluginName The plugin package name and translation namespace.
+  * @param pluginPath The plugin's resource directory.
++ * @param declared The locales declared by the plugin at `pluginPath`.
+  * @param locale The locale to load.
+  * @returns A promise that resolves after the resource bundle is available.
+  */
+@@ -119,6 +140,7 @@ async function ensurePluginLocaleLoaded(
+   instance: i18n,
+   pluginName: string,
+   pluginPath: string,
++  declared: string[],
+   locale: string
+ ): Promise<void> {
+   if (instance.hasResourceBundle(locale, pluginName)) {
+@@ -132,7 +154,10 @@ async function ensurePluginLocaleLoaded(
+   const key = `${pluginName}:${locale}`;
+   if (!pendingLocaleLoads[key]) {
+     pendingLocaleLoads[key] = (async () => {
+-      const translations = await loadPluginTranslations(pluginPath, locale);
++      const translations = await loadPluginTranslations(
++        pluginPath,
++        findDeclaredLocale(declared, locale) ?? locale
++      );
+       // Register the bundle even when it is empty. It records that the locale
+       // has been attempted, so `hasResourceBundle` short-circuits any later
+       // switch back to it; otherwise a plugin whose file is missing gets
+@@ -179,15 +204,15 @@ async function applyPluginLanguage(
+   }
+ 
+   const pluginPath = pluginPaths[pluginName];
+-  const supportedLocales = pluginSupportedLocales[pluginName];
++  const declared = pluginSupportedLocales[pluginName];
+   if (pluginPath) {
+-    const localesToLoad = languageChain.filter(locale => supportedLocales?.includes(locale));
++    const localesToLoad = languageChain.filter(locale => findDeclaredLocale(declared, locale));
+     const [targetLocale, ...fallbackLocales] = localesToLoad;
+     if (targetLocale) {
+-      await ensurePluginLocaleLoaded(instance, pluginName, pluginPath, targetLocale);
++      await ensurePluginLocaleLoaded(instance, pluginName, pluginPath, declared, targetLocale);
+     }
+     for (const locale of fallbackLocales) {
+-      const load = ensurePluginLocaleLoaded(instance, pluginName, pluginPath, locale);
++      const load = ensurePluginLocaleLoaded(instance, pluginName, pluginPath, declared, locale);
+       if (loadFallbacks || (locale === i18next.language && locale !== resolvedLanguage)) {
+         await load;
+       }
+@@ -263,7 +288,7 @@ function hasCurrentPluginLanguage(
+   return (
+     instance.language === language &&
+     (requireFallbacks ? getAppLanguageChain(language) : [language])
+-      .filter(locale => supportedLocales.includes(locale))
++      .filter(locale => findDeclaredLocale(supportedLocales, locale))
+       .every(locale => instance.hasResourceBundle(locale, pluginName))
+   );
+ }
 diff --git a/source/plugins/pluginctl/package.json b/source/plugins/pluginctl/package.json
 index 4a7af25dd485b99eda1cd29d11df3883ff7893bf..a0b9277755f8bd6944b00052de271ee7fb9e512b 100644
 --- a/source/plugins/pluginctl/package.json
