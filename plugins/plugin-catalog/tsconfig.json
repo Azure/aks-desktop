@@ -1,8 +1,0 @@
-{
-  "extends": "./node_modules/@kinvolk/headlamp-plugin/config/plugins-tsconfig.json",
-  "compilerOptions": {
-    "jsx": "react-jsx",
-    "resolveJsonModule": true
-  },
-  "include": ["./src/**/*"]
-}

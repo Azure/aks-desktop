@@ -27,11 +27,6 @@ export const DEPENDENCY_INSTALL_STEPS = [
     script: 'theme:install',
     pluginDirectory: 'plugins/aks-desktop-theme',
   },
-  {
-    name: 'install plugin catalog dependencies',
-    script: 'plugin-catalog:install',
-    pluginDirectory: 'plugins/plugin-catalog',
-  },
 ] as const;
 
 /** Runs a root npm script and propagates process launch and exit failures. */

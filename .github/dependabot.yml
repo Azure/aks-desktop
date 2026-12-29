@@ -68,16 +68,6 @@ updates:
         patterns: ['*']
 
   - package-ecosystem: 'npm'
-    directory: '/plugins/plugin-catalog'
-    schedule:
-      interval: 'weekly'
-    open-pull-requests-limit: 0
-    groups:
-      plugin-catalog-security:
-        applies-to: security-updates
-        patterns: ['*']
-
-  - package-ecosystem: 'npm'
     directory: '/packages/headlamp-source'
     schedule:
       interval: 'weekly'

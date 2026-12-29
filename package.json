@@ -65,7 +65,6 @@
     "theme:test": "cd plugins/aks-desktop-theme && npm test",
     "theme:lint": "cd plugins/aks-desktop-theme && npm run lint",
     "theme:format": "cd plugins/aks-desktop-theme && npm run format",
-    "plugin-catalog:install": "npm ci --prefix plugins/plugin-catalog --prefer-offline --no-audit --no-fund",
     "headlamp:manifest": "npm --prefix node_modules/@headlamp-k8s/headlamp-source run manifest:generate",
     "headlamp:frontend-env": "tsx ./build/generate-frontend-environment.ts",
     "headlamp:patches": "npm --prefix packages/headlamp-source run patches:compose --",

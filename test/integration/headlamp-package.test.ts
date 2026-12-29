@@ -769,10 +769,8 @@ test('shipped plugins use verified workspace and release sources', () => {
   });
   assert.equal(rootManifest.scripts['install:all'], 'tsx ./build/install-dependencies.ts');
   assert.equal(rootManifest.scripts['headlamp:install'], 'tsx ./build/install-headlamp-desktop.ts');
-  for (const script of ['plugin:install', 'plugin-catalog:install']) {
-    assert.match(rootManifest.scripts[script], /^npm ci --prefix /);
-    assert.match(rootManifest.scripts[script], /--prefer-offline --no-audit --no-fund$/);
-  }
+  assert.match(rootManifest.scripts['plugin:install'], /^npm ci --prefix /);
+  assert.match(rootManifest.scripts['plugin:install'], /--prefer-offline --no-audit --no-fund$/);
   assert.equal(rootManifest.scripts['ai-assistant:install'], undefined);
   assert.equal(rootManifest.scripts['ai-assistant:build'], undefined);
   assert.match(rootManifest.scripts['i18n:collect'], /plugin:install-releases/);

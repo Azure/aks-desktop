@@ -279,7 +279,7 @@ jobs:
             changed_plugins=$(printf '%s\n' "$changed_files" | grep '^plugins/' | awk -F/ '{print $2}' | sort -u)
           fi
 
-          TRANSLATION_PLUGINS=(aks-desktop aks-desktop-theme plugin-catalog)
+          TRANSLATION_PLUGINS=(aks-desktop aks-desktop-theme)
           plugin_dirs=()
           has_translation_plugins=false
 
@@ -441,7 +441,6 @@ jobs:
             package-lock.json
             plugins/aks-desktop/package-lock.json
             plugins/aks-desktop-theme/package-lock.json
-            plugins/plugin-catalog/package-lock.json
 
       - name: Install dependencies
         run: |

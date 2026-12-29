@@ -110,7 +110,7 @@ extends:
               - task: Cache@2
                 displayName: 'Cache npm downloads'
                 inputs:
-                  key: 'npm-download-v2 | "$(Agent.OS)" | .config/npm/package-lock.json | package-lock.json | packages/headlamp-source/package-lock.json | plugins/aks-desktop/package-lock.json | plugins/plugin-catalog/package-lock.json'
+                  key: 'npm-download-v2 | "$(Agent.OS)" | .config/npm/package-lock.json | package-lock.json | packages/headlamp-source/package-lock.json | plugins/aks-desktop/package-lock.json'
                   restoreKeys: |
                     npm-download-v2 | "$(Agent.OS)" |
                   path: '$(Pipeline.Workspace)/.npm'

@@ -70,8 +70,8 @@ implementation costs.
 
 PR and scheduled builds retain native ARM64 packaging, bundled-tool checks, and
 application smoke tests. PR CI also retains native packaged-theme tests. Both
-Windows workflows cache the three installed workspace-plugin dependency trees
-(`aks-desktop`, `aks-desktop-theme`, and `plugin-catalog`)
+Windows workflows cache the two installed workspace-plugin dependency trees
+(`aks-desktop` and `aks-desktop-theme`)
 separately by runner OS/architecture, exact Node version, npm pin, manifests,
 lockfiles, npm configuration, and installation helper. There are no fallback
 restore keys. The npm download-cache key also includes the pinned bootstrap npm
@@ -80,7 +80,7 @@ from an already immutable cache entry.
 The installed-tree key also hashes both `.config/npm/package.json` and
 `.config/npm/package-lock.json`, so changing the pinned npm toolchain requires a
 fresh installed-plugin cache rather than trusting older dependency markers.
-Unless restoration reports an exact cache hit, all three installed plugin trees
+Unless restoration reports an exact cache hit, both installed plugin trees
 are discarded before installation or bundling can reuse them. This also handles
 partial extraction that restored valid markers and lockfiles but missed packages.
 Only trees whose clean-install identity matches the manifests and npm's hidden
@@ -90,7 +90,7 @@ builds, plugin builds, packaging, and native runtime checks still execute.
 Both workflows call the [shared cache action](../.github/actions/cache-windows-plugin-dependencies/action.yml),
 which owns the cache inputs, plugin paths, and reuse selection. Its definition is
 also hashed, so changes to that policy populate a new cache. Initial installation
-and packaging-time reuse cover the same three trees. Insights is staged from the
+and packaging-time reuse cover the same two trees. Insights is staged from the
 prebuilt `insights-plugin` package without a workspace dependency install or SDK
 rebuild, so its wrapper metadata and paths are excluded from cache inputs,
 cleanup, and dependency reuse.
