@@ -762,7 +762,9 @@ test('shipped plugins use verified workspace and release sources', () => {
   assert.deepEqual(catalog, {
     name: 'plugin-catalog',
     packageName: '@headlamp-k8s/plugin-catalog',
-    source: 'plugins/plugin-catalog',
+    archive:
+      'https://github.com/headlamp-k8s/plugins/releases/download/plugin-catalog-0.5.0/headlamp-k8s-plugin-catalog-0.5.0.tar.gz',
+    sha256: '0b9888d6d83fa0db2f2cb1fc6d998c1b67bfdde37ef1b46ca82bb372f21119e7',
     enabledByDefault: true,
   });
   assert.equal(rootManifest.scripts['install:all'], 'tsx ./build/install-dependencies.ts');

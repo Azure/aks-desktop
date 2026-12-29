@@ -371,3 +371,40 @@ test("distribute-packaged overlays AI Assistant translations and removes stale s
   });
   assert.equal(repeated.status, 0, repeated.stderr);
 });
+
+test("plugin-catalog collects from and overlays only the staged release", (t) => {
+  const root = createLocalesDir(t);
+  const managerPath = path.join(root, "Localize", "translation-manager.mjs");
+  writeFile(managerPath, fs.readFileSync(new URL("./translation-manager.mjs", import.meta.url)));
+  const headlamp = path.join(root, "node_modules/@headlamp-k8s/headlamp-source/source");
+  for (const namespace of ["translation", "glossary", "app"]) {
+    writeFile(path.join(headlamp, `frontend/src/i18n/locales/en/${namespace}.json`), "{}");
+  }
+  const staged = path.join(headlamp, ".plugins/plugin-catalog/locales");
+  const external = path.join(root, "external/plugin-catalog/locales");
+  for (const locales of [staged, external]) {
+    writeFile(path.join(locales, "en/translation.json"), JSON.stringify({ greeting: "Hello" }));
+  }
+  const collected = path.join(root, "Localize/locales");
+  writeFile(
+    path.join(collected, "fr/plugin-catalog-translation.json"),
+    JSON.stringify({ greeting: "Bonjour" })
+  );
+  const run = (command) => {
+    const result = spawnSync(process.execPath, [managerPath, command], {
+      encoding: "utf8",
+      env: { ...process.env, HEADLAMP_PLUGINS_DIR: path.join(root, "external") },
+    });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+
+  run("collect");
+  assert.deepEqual(read(path.join(collected, "en/plugin-catalog-translation.json")), {
+    greeting: "Hello",
+  });
+
+  run("distribute-packaged");
+  assert.deepEqual(read(path.join(staged, "fr/translation.json")), { greeting: "Bonjour" });
+  assert.equal(fs.existsSync(path.join(external, "fr")), false);
+});

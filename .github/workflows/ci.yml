@@ -458,10 +458,6 @@ jobs:
         working-directory: plugins/aks-desktop-theme
         run: npm run i18n
 
-      - name: Generate English locale (plugin-catalog)
-        working-directory: plugins/plugin-catalog
-        run: npm run i18n
-
       - name: Test translation manager
         run: npm run test:i18n
 
