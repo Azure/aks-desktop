@@ -992,8 +992,8 @@
     "cross-env": "10.1.0",
     "husky": "^9.0.0",
     "insights-plugin": "file:plugins/insights-plugin",
-    "knip": "6.57.0",
-    "lint-staged": "^17.7.0",
+    "knip": "6.58.0",
+    "lint-staged": "^17.7.1",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   },
