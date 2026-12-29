@@ -105,8 +105,8 @@ const SOURCES = [
   },
   {
     name: "plugin-catalog",
-    sourceDir: localPluginLocales("plugin-catalog"),
-    replaceDir: localPluginLocales("plugin-catalog"),
+    sourceDir: packagedPluginLocales("plugin-catalog"),
+    replaceDir: packagedPluginLocales("plugin-catalog"),
     mergeDir: externalPluginLocales("plugin-catalog"),
     namespaces: ["translation"],
   },
@@ -323,7 +323,7 @@ function scaffoldLanguages(sourceName, ns, sortedEntries, translationMemory = {}
  * directories. `replaceDir` targets are fully rewritten; `mergeDir` targets
  * keep every translation they already have and only gain the missing ones.
  */
-function distribute(sourceNames) {
+function distribute(sourceNames, { mergeExternal = true } = {}) {
   if (!fs.existsSync(OUTPUT_DIR)) {
     console.error(`No collected translations found at ${OUTPUT_DIR}`);
     process.exit(1);
@@ -357,7 +357,7 @@ function distribute(sourceNames) {
           replaced++;
         }
 
-        if (source.mergeDir) {
+        if (mergeExternal && source.mergeDir) {
           const sourceEn =
             readJson(
               path.join(OUTPUT_DIR, "en", collectedFileName(source.name, ns))
@@ -449,7 +449,9 @@ function main() {
   } else if (command === "distribute-headlamp") {
     distribute(new Set(["frontend"]));
   } else if (command === "distribute-packaged") {
-    distribute(new Set(["frontend", "ai-assistant"]));
+    distribute(new Set(["frontend", "ai-assistant", "plugin-catalog"]), {
+      mergeExternal: false,
+    });
   } else {
     console.log("Usage:");
     console.log("  node Localize/translation-manager.mjs collect");

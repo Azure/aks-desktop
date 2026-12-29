@@ -62,23 +62,6 @@
       "ignoreDependencies": [
         "@mui/material"
       ]
-    },
-    "plugins/plugin-catalog": {
-      "entry": [
-        "src/index.tsx",
-        "src/**/*.stories.{ts,tsx}",
-        "src/**/*.test.{ts,tsx}"
-      ],
-      "project": [
-        "src/**/*.{ts,tsx}"
-      ],
-      "ignoreDependencies": [
-        "@iconify/react",
-        "@mui/material",
-        "lodash",
-        "react-router",
-        "react-router-dom"
-      ]
     }
   },
   "ignoreExportsUsedInFile": {

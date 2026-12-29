@@ -72,7 +72,7 @@ test('Windows builds cache installed plugin trees separately by architecture and
   assert.match(sharedCache, /hashFiles\('package\.json', '\.npmrc', '\.config\/npm\/package\*\.json', 'build\/install-dependencies\.ts'/);
   assert.ok(sharedCache.includes(`'${CACHE_ACTION}/action.yml'`));
   assert.ok(sharedCache.includes("'packages/headlamp-source/src/lib/bundle-plugins.ts'"));
-  for (const plugin of ['aks-desktop', 'aks-desktop-theme', 'plugin-catalog']) {
+  for (const plugin of ['aks-desktop', 'aks-desktop-theme']) {
     assert.ok(sharedCache.includes(`'plugins/${plugin}/.npmrc'`));
     assert.ok(sharedCache.includes(`'plugins/${plugin}/package*.json'`));
     assert.ok(sharedCache.includes(`plugins/${plugin}/node_modules`));
@@ -80,7 +80,7 @@ test('Windows builds cache installed plugin trees separately by architecture and
   assert.doesNotMatch(action, /insights-plugin|plugins\/\*\//);
   assert.doesNotMatch(sharedCache, /restore-keys:/);
   const reuse = workflowStep(action, 'Enable verified plugin dependency reuse');
-  assert.match(reuse, /HEADLAMP_REUSE_PLUGIN_DEPENDENCIES=aks-desktop,aks-desktop-theme,plugin-catalog/);
+  assert.match(reuse, /HEADLAMP_REUSE_PLUGIN_DEPENDENCIES=aks-desktop,aks-desktop-theme'/);
   assert.match(reuse, />> "\$GITHUB_ENV"/);
 
   for (const name of ['ci.yml', 'build-app-win.yml']) {
@@ -111,7 +111,7 @@ test('unconfirmed Windows plugin cache restores discard partial trees before reu
   );
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'partial plugin cache-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const plugins = ['aks-desktop', 'aks-desktop-theme', 'plugin-catalog'];
+  const plugins = ['aks-desktop', 'aks-desktop-theme'];
   const env = { HEADLAMP_REUSE_PLUGIN_DEPENDENCIES: plugins.join(',') };
   for (const plugin of plugins) {
     const directory = path.join(root, 'plugins', plugin);
