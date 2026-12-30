@@ -21,12 +21,33 @@
     ]
   },
   "overrides": {
+    "@babel/core@^7.0.0": "7.29.17",
+    "@babel/helpers@^7.0.0": "7.29.17",
+    "crypto-browserify": "npm:dry-uninstall",
     "typescript": "5.6.2",
+    "vitest": "^5.0.4",
+    "@vitest/coverage-istanbul": "^5.0.4",
+    "webpack-dev-middleware": "^7.4.6",
+    "i18next": "^26.3.4",
+    "css-what": "^8.1.0",
+    "@joshwooding/vite-plugin-react-docgen-typescript": "^0.9.1",
+    "renderkid": {
+      "css-select": "^7.0.0",
+      "htmlparser2": "^12.0.0"
+    },
+    "fork-ts-checker-webpack-plugin": "~9.1.0",
+    "jsdom": {
+      "parse5": "^8.1.1"
+    },
+    "cheerio": "npm:dry-uninstall@^0.3.0",
+    "quick-temp": {
+      "rimraf": "^6.1.6"
+    },
     "react": "^18.3.1",
     "react-redux": "^9.1.0"
   },
   "devDependencies": {
-    "@kinvolk/headlamp-plugin": "^0.13.1",
+    "@kinvolk/headlamp-plugin": "^0.15.0-alpha.2",
     "@reduxjs/toolkit": "^2.13.0",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
@@ -34,7 +55,7 @@
     "jsdom": "^24.1.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "vitest": "^3.2.4"
+    "vitest": "^5.0.4"
   },
   "headlamp": {
     "i18n": [
