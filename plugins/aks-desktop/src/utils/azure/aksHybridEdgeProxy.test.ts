@@ -118,6 +118,23 @@ describe('aksHybridEdgeProxy — reachability & verification', () => {
     expect(res.error).toContain('connection refused');
   });
 
+  test('checkClusterReachable still probes while Headlamp prepares the cluster again', async () => {
+    mockClusterRequest.mockRejectedValue(
+      Object.assign(new Error('Cluster arc a is still being prepared.'), {
+        name: 'ClusterPreparationPendingError',
+      })
+    );
+    mockRequest.mockResolvedValue({ gitVersion: 'v1.34.3' });
+
+    expect(await checkClusterReachable('arc a')).toEqual({ success: true });
+    expect(mockRequest).toHaveBeenCalledWith(
+      '/clusters/arc%20a/version',
+      expect.objectContaining({ isJSON: true, signal: expect.any(AbortSignal) }),
+      false,
+      false
+    );
+  });
+
   test('checkClusterReachable aborts an active API probe', async () => {
     const controller = new AbortController();
     mockClusterRequest.mockImplementation(
