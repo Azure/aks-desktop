@@ -1,4 +1,5 @@
 1832 source 1832-headlamp-legacy-host-marker.patch
+9882 source 9882-headlamp-upstream-proxy-dial-failure-code.patch
 9967 source 9967-headlamp-upstream-release-repository.patch
 9971 source 9971-headlamp-upstream-command-events-after-close.patch
 9972 source 9972-headlamp-disabled-plugin-theme-fallback.patch
