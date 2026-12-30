@@ -52,7 +52,10 @@ export default function HpaStep({ containerConfig }: HpaStepProps) {
           <Box
             sx={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(2, minmax(220px, 1fr))',
+              gridTemplateColumns: {
+                xs: 'minmax(0, 1fr)',
+                sm: 'repeat(2, minmax(0, 1fr))',
+              },
               gap: 2,
             }}
           >
@@ -122,7 +125,7 @@ export default function HpaStep({ containerConfig }: HpaStepProps) {
               InputProps={{
                 endAdornment: <InputAdornment position="end">%</InputAdornment>,
               }}
-              sx={{ width: 120 }}
+              sx={{ width: 220, maxWidth: '100%' }}
             />
 
             {(containerConfig.config.hpaMinReplicas > containerConfig.config.hpaMaxReplicas ||

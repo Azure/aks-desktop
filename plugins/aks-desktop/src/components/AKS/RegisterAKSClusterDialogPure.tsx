@@ -513,7 +513,7 @@ export default function RegisterAKSClusterDialogPure({
         </Box>
       </DialogContent>
 
-      <DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap', rowGap: 1 }}>
         {registrationCompleted ? (
           <Button onClick={onDone} variant="contained">
             {t('Done')}

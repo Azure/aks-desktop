@@ -15,6 +15,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
   TableHead,
   TableRow,
   Tooltip,
@@ -147,7 +148,7 @@ export function ClusterDeployCard({ cluster, namespace, pipelineEnabled }: Clust
     <Card variant="outlined" sx={{ mb: 2 }}>
       <CardContent>
         <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 2 }}>
-          <Box sx={{ display: 'flex', gap: 1 }}>
+          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <Button
               variant="outlined"
               size="small"
@@ -203,79 +204,84 @@ export function ClusterDeployCard({ cluster, namespace, pipelineEnabled }: Clust
                 {t('No deployments found in this namespace.')}
               </Typography>
             ) : (
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>{t('Deployment')}</TableCell>
-                    <TableCell align="center">{t('Source')}</TableCell>
-                    <TableCell align="center">{t('Replicas')}</TableCell>
-                    <TableCell align="center">{t('Ready')}</TableCell>
-                    <TableCell align="center">{t('Status')}</TableCell>
-                    <TableCell align="right">{t('Actions')}</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {deployments.map(d => {
-                    const health = getDeploymentHealth(t, d);
-                    const provDisplay = getProvenanceDisplay(t, d.provenance);
-                    return (
-                      <TableRow key={d.name}>
-                        <TableCell>{d.name}</TableCell>
-                        <TableCell align="center">
-                          {provDisplay ? (
-                            <Chip
-                              icon={<Icon icon={provDisplay.icon} />}
-                              label={provDisplay.label}
-                              size="small"
-                              color={provDisplay.color}
-                            />
-                          ) : (
-                            <Typography variant="body2" color="text.secondary">
-                              —
-                            </Typography>
-                          )}
-                        </TableCell>
-                        <TableCell align="center">{d.replicas}</TableCell>
-                        <TableCell align="center">
-                          {d.readyReplicas}/{d.replicas}
-                        </TableCell>
-                        <TableCell align="center">
-                          <Chip label={health.label} size="small" color={health.color} />
-                        </TableCell>
-                        <TableCell align="right">
-                          {d.provenance === 'manual' && (
-                            <Tooltip title={t('Edit deployment')}>
-                              <IconButton size="small" onClick={() => handleEditManual(d)}>
-                                <Icon icon="mdi:pencil" aria-hidden="true" />
-                              </IconButton>
-                            </Tooltip>
-                          )}
-                          {(d.provenance === 'pipeline' || d.provenance === 'vscode') &&
-                            d.pipelineRunUrl && (
-                              <Tooltip title={t('View workflow run')}>
-                                <IconButton
-                                  size="small"
-                                  onClick={() => openExternalUrl(d.pipelineRunUrl ?? '')}
-                                >
-                                  <Icon icon="mdi:open-in-new" aria-hidden="true" />
+              <TableContainer>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>{t('Deployment')}</TableCell>
+                      <TableCell align="center">{t('Source')}</TableCell>
+                      <TableCell align="center">{t('Replicas')}</TableCell>
+                      <TableCell align="center">{t('Ready')}</TableCell>
+                      <TableCell align="center">{t('Status')}</TableCell>
+                      <TableCell align="right">{t('Actions')}</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {deployments.map(d => {
+                      const health = getDeploymentHealth(t, d);
+                      const provDisplay = getProvenanceDisplay(t, d.provenance);
+                      return (
+                        <TableRow key={d.name}>
+                          <TableCell>{d.name}</TableCell>
+                          <TableCell align="center">
+                            {provDisplay ? (
+                              <Chip
+                                icon={<Icon icon={provDisplay.icon} />}
+                                label={provDisplay.label}
+                                size="small"
+                                color={provDisplay.color}
+                              />
+                            ) : (
+                              <Typography variant="body2" color="text.secondary">
+                                —
+                              </Typography>
+                            )}
+                          </TableCell>
+                          <TableCell align="center">{d.replicas}</TableCell>
+                          <TableCell align="center">
+                            {d.readyReplicas}/{d.replicas}
+                          </TableCell>
+                          <TableCell align="center">
+                            <Chip label={health.label} size="small" color={health.color} />
+                          </TableCell>
+                          <TableCell align="right">
+                            {d.provenance === 'manual' && (
+                              <Tooltip title={t('Edit deployment')}>
+                                <IconButton size="small" onClick={() => handleEditManual(d)}>
+                                  <Icon icon="mdi:pencil" aria-hidden="true" />
                                 </IconButton>
                               </Tooltip>
                             )}
-                          {pipelineEnabled &&
-                            (d.provenance === 'pipeline' || d.provenance === 'vscode') &&
-                            d.pipelineRepo && (
-                              <Tooltip title={t('Re-deploy')}>
-                                <IconButton size="small" onClick={() => handleRedeployPipeline(d)}>
-                                  <Icon icon="mdi:replay" aria-hidden="true" />
-                                </IconButton>
-                              </Tooltip>
-                            )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+                            {(d.provenance === 'pipeline' || d.provenance === 'vscode') &&
+                              d.pipelineRunUrl && (
+                                <Tooltip title={t('View workflow run')}>
+                                  <IconButton
+                                    size="small"
+                                    onClick={() => openExternalUrl(d.pipelineRunUrl ?? '')}
+                                  >
+                                    <Icon icon="mdi:open-in-new" aria-hidden="true" />
+                                  </IconButton>
+                                </Tooltip>
+                              )}
+                            {pipelineEnabled &&
+                              (d.provenance === 'pipeline' || d.provenance === 'vscode') &&
+                              d.pipelineRepo && (
+                                <Tooltip title={t('Re-deploy')}>
+                                  <IconButton
+                                    size="small"
+                                    onClick={() => handleRedeployPipeline(d)}
+                                  >
+                                    <Icon icon="mdi:replay" aria-hidden="true" />
+                                  </IconButton>
+                                </Tooltip>
+                              )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </TableContainer>
             )}
           </>
         )}

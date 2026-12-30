@@ -4,7 +4,7 @@
 import { Icon } from '@iconify/react';
 import { useTranslation } from '@kinvolk/headlamp-plugin/lib';
 import { Box, Typography, useTheme } from '@mui/material';
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import type { BreadcrumbProps } from '../types';
 
 /**
@@ -13,26 +13,35 @@ import type { BreadcrumbProps } from '../types';
 export const Breadcrumb: React.FC<BreadcrumbProps> = ({ steps, activeStep, onStepClick }) => {
   const { t } = useTranslation();
   const theme = useTheme();
+  const navigationRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    navigationRef.current
+      ?.querySelector<HTMLElement>('[aria-current="step"]')
+      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [activeStep]);
 
   return (
     <Box
+      ref={navigationRef}
       role="navigation"
       aria-label={t('Wizard steps')}
       sx={theme => ({
+        boxSizing: 'border-box',
+        minWidth: 0,
+        maxWidth: '100%',
         width: '100%',
         borderBottom: `1px solid ${theme.palette.divider}`,
         display: 'flex',
         flexDirection: 'row',
+        flexWrap: 'wrap',
         justifyContent: 'flex-start',
         alignItems: 'center',
+        rowGap: 1,
         // @ts-ignore todo: fix this
         backgroundColor: theme.palette.background.muted,
-        px: 3,
+        px: { xs: 2, sm: 3 },
         py: 2,
-        overflowX: 'auto',
-        [theme.breakpoints.down('md')]: {
-          flexDirection: 'column',
-        },
       })}
     >
       {steps.map((label, index) => (
@@ -50,6 +59,9 @@ export const Breadcrumb: React.FC<BreadcrumbProps> = ({ steps, activeStep, onSte
             }}
             sx={{
               display: 'flex',
+              flexShrink: 0,
+              minWidth: 0,
+              maxWidth: '100%',
               alignItems: 'center',
               cursor: 'pointer',
               transition: 'all 0.2s ease',
@@ -96,6 +108,8 @@ export const Breadcrumb: React.FC<BreadcrumbProps> = ({ steps, activeStep, onSte
                 fontWeight: index === activeStep ? 'bold' : 'normal',
                 textDecoration: index === activeStep ? 'underline' : 'none',
                 textUnderlineOffset: index === activeStep ? '4px' : undefined,
+                minWidth: 0,
+                overflowWrap: 'anywhere',
               }}
             >
               {label}

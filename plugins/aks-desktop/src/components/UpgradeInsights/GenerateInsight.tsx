@@ -317,7 +317,7 @@ export default function GenerateInsight({
             )}
           </Stack>
         </DialogContent>
-        <DialogActions>
+        <DialogActions sx={{ flexWrap: 'wrap', rowGap: 1 }}>
           <Button disabled={submitting} onClick={() => setPending(undefined)}>
             {t('Cancel')}
           </Button>
