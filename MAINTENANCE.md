@@ -18,9 +18,20 @@ npm install --prefix .config/npm --package-lock-only --ignore-scripts --no-audit
 node --test build/windows-ci.test.cjs
 ```
 
-Knip is pinned to `6.45.1` because the 1ES npm mirror does not currently provide
-`6.46.x`. Before updating the pin, verify that the new version's tarball downloads
-from both npmjs and `https://packagefeedproxy.microsoft.io/npm/`.
+## npm mirror
+
+Release builds install packages through `https://packagefeedproxy.microsoft.io/npm/`,
+which gets new versions about a week after npmjs. If a lockfile has a version the
+mirror doesn't, release builds fail with a 404. PR checks install from npmjs, so
+they don't catch this.
+
+Dependabot waits 10 days before proposing routine npm updates. Its security updates
+don't wait. Before merging one, or updating a package yourself, check that each new
+version downloads from the mirror. For example, for `tar` 8.1.12:
+
+```bash
+curl -sfL -o /dev/null https://packagefeedproxy.microsoft.io/npm/tar/-/tar-8.1.12.tgz && echo available
+```
 
 ## Windows installer ASLR
 

@@ -7,6 +7,10 @@ updates:
     directory: '/'
     schedule:
       interval: 'weekly'
+    # Release builds use an npm mirror that gets new versions about a week late.
+    # See "npm mirror" in MAINTENANCE.md.
+    cooldown:
+      default-days: 10
     # TypeScript 7 removes the JS compiler API used by
     # packages/headlamp-source/test/script-docs.test.ts.
     ignore:
