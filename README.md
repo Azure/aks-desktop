@@ -36,10 +36,10 @@ provenance.
 ### Building from source
 
 Install Node.js 22.22.2 or newer. npm 10 and newer are supported; the repository
-uses npm 12.0.1 in CI and for lockfile maintenance.
+uses npm 12.2.3 in CI and for lockfile maintenance.
 
 ```bash
-npm install --global npm@12.0.1
+npm install --global npm@12.2.3
 npm --version
 ```
 

@@ -5,6 +5,8 @@ import { render, screen } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const mocks = vi.hoisted(() => ({ config: { enabled: true } }));
+
 vi.mock('./telemetrySettingsStore', () => ({
   TELEMETRY_DEFAULTS: { enabled: true },
   telemetrySettingsStore: {
@@ -35,8 +37,6 @@ describe('TelemetrySettings privacy disclosure', () => {
 });
 
 describe('TelemetrySettings restart notice removal', () => {
-  const mocks = vi.hoisted(() => ({ config: { enabled: true } }));
-
   beforeEach(() => {
     vi.resetModules();
     mocks.config.enabled = true;

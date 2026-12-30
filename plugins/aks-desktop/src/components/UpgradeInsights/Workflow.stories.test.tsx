@@ -4,7 +4,7 @@
 import { composeStories } from '@storybook/react';
 import { cleanup, render, screen } from '@testing-library/react';
 import React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as sessionStories from './Session.stories';
 import * as workflowStories from './Workflow.stories';
 
@@ -14,6 +14,12 @@ vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
       text.replace(/\{\{(\w+)\}\}/g, (_: string, key: string) => String(values?.[key] ?? '')),
   }),
 }));
+
+// Vitest points document.defaultView at Node's global object. user-event uses it as the event view,
+// which jsdom rejects when MUI Select clones the click. Use jsdom's own window, as in a browser.
+beforeAll(() => {
+  Object.defineProperty(document, 'defaultView', { value: (globalThis as any).jsdom.window });
+});
 
 afterEach(cleanup);
 

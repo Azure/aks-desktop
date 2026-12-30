@@ -36,14 +36,15 @@ failures are announced to screen readers.
 
 ## SDK upgrades
 
-`headlamp-plugin upgrade` (SDK 0.14.0) rewrites settings that this package sets on purpose:
+`headlamp-plugin upgrade` (SDK 0.15.0-alpha.2) rewrites settings that this package sets on purpose:
 
 * It overwrites `tsconfig.json` with the SDK template, which drops `"module": "esnext"`, and
   adds or overwrites `src/headlamp-plugin.d.ts`, `.vscode/*.json` and `AGENTS.md`.
 * It adds the `storybook` and `storybook-build` scripts. The other scripts already use the SDK's
   commands.
 * It replaces `eslintConfig`, which drops the `no-restricted-globals` rule, and
-  `overrides`, which drops `ws` and `vitest`.
+  `overrides`, which drops `renderkid`, `fork-ts-checker-webpack-plugin`, `jsdom`, `cheerio`
+  and `quick-temp`.
 * Unless you pass `--skip-package-updates`, it deletes `node_modules` and `package-lock.json`,
   installs the SDK at `--headlamp-plugin-version` (`latest` by default), runs `npm audit fix`
   and then `npm run format`, `npm run lint` and `npm run tsc`.

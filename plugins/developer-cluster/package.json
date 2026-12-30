@@ -54,11 +54,30 @@
     }
   },
   "overrides": {
+    "@babel/core@^7.0.0": "7.29.17",
+    "@babel/helpers@^7.0.0": "7.29.17",
+    "crypto-browserify": "npm:dry-uninstall",
     "typescript": "5.6.2",
-    "ws": "8.21.0",
-    "vitest": "^3.2.6"
+    "vitest": "^5.0.4",
+    "@vitest/coverage-istanbul": "^5.0.4",
+    "webpack-dev-middleware": "^7.4.6",
+    "i18next": "^26.3.4",
+    "css-what": "^8.1.0",
+    "@joshwooding/vite-plugin-react-docgen-typescript": "^0.9.1",
+    "renderkid": {
+      "css-select": "^7.0.0",
+      "htmlparser2": "^12.0.0"
+    },
+    "fork-ts-checker-webpack-plugin": "~9.1.0",
+    "jsdom": {
+      "parse5": "^8.1.1"
+    },
+    "cheerio": "npm:dry-uninstall@^0.3.0",
+    "quick-temp": {
+      "rimraf": "^6.1.6"
+    }
   },
   "devDependencies": {
-    "@kinvolk/headlamp-plugin": "^0.14.0"
+    "@kinvolk/headlamp-plugin": "^0.15.0-alpha.2"
   }
 }

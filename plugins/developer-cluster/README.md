@@ -99,7 +99,7 @@ npm run lint
 npm run tsc
 npm run i18n            # rewrites locales/en/translation.json from the t() calls in src/
 npm test                # Vitest tests under src/; watches in a terminal, press q to quit
-npm run build           # dist/main.js, dist/locales/, dist/LICENSE
+npm run build           # dist/main.js, dist/locales/, their .br copies, dist/LICENSE
 npm run package         # build, then headlamp-plugin package
 ```
 
@@ -107,12 +107,12 @@ npm run package         # build, then headlamp-plugin package
 `headlamp-k8s-developer-cluster-0.1.0-alpha.tar.gz` in this folder and prints its SHA-256. The
 archive holds, in a `developer-cluster/` folder, `package.json` and everything the build writes to
 `dist/`: the bundle `main.js` (the build empties `dist/` first and writes no source maps; only
-`npm start` does), every file under `locales/`, any `public/` folder (there is none), and
-`LICENSE` from `headlamp.extraDist` in `package.json`. `src/contract/releaseMetadata.test.ts` keeps
-that `extraDist` entry, because the SDK only warns when it is missing. Nothing checks the archive
-itself: never add the CLI, a kubeconfig, credentials or an installation receipt to `src/`,
-`locales/`, `public/` or `headlamp.extraDist`, and keep `locales/` to
-`<language>/translation.json` files.
+`npm start` does), every file under `locales/`, Brotli copies of both (`.br`), any `public/` folder
+(there is none), and `LICENSE` from `headlamp.extraDist` in `package.json`.
+`src/contract/releaseMetadata.test.ts` keeps that `extraDist` entry, because the SDK only warns when
+it is missing. Nothing checks the archive itself: never add the CLI, a kubeconfig, credentials or an
+installation receipt to `src/`, `locales/`, `public/` or `headlamp.extraDist`, and keep `locales/`
+to `<language>/translation.json` files.
 
 The SDK refuses to overwrite an existing archive, so delete the old one first. The archive records
 the build machine's owners, timestamps and permissions, so it is not reproducible and two builds of

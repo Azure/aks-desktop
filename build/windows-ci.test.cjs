@@ -15,7 +15,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const temp = path.join(root, "agent temp & quote'");
   fs.mkdirSync(temp);
-  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ packageManager: 'npm@12.0.1' }));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ packageManager: 'npm@12.2.3' }));
   const toolDir = path.join(root, '.config', 'npm');
   fs.mkdirSync(toolDir, { recursive: true });
   for (const file of ['package.json', 'package-lock.json']) {
@@ -30,11 +30,11 @@ function fixture(t) {
     const args = process.argv.slice(2);
     fs.appendFileSync(process.env.TRACE, JSON.stringify({ phase: 'pinned', args, cli: process.argv[1], lifecycleCli: process.env.npm_execpath }) + '\\n');
     if (process.env.FAIL_AT === (args[1] || args[0])) process.exit(23);
-    if (args[0] === '--version') console.log(process.env.FAKE_VERSION || '12.0.1');
+    if (args[0] === '--version') console.log(process.env.FAKE_VERSION || '12.2.3');
     if (process.env.NESTED_NPM && args[0] === 'run') {
       const nested = require('node:child_process').spawnSync('npm --version', { shell: true, encoding: 'utf8' });
       if (nested.status !== 0) process.exit(nested.status || 1);
-      require('node:assert/strict').equal(nested.stdout.trim(), '12.0.1');
+      require('node:assert/strict').equal(nested.stdout.trim(), '12.2.3');
     }
   `;
   fs.writeFileSync(cli, `
@@ -111,7 +111,7 @@ for (const phase of ['bootstrap', 'ci', 'build:win-ci', 'test:distribution', 'bu
 
 for (const [name, env, error] of [
   ['missing installed CLI', { MISSING_CLI: '1' }, /npm-cli\.js/],
-  ['wrong installed version', { FAKE_VERSION: '0.0.0' }, /12\.0\.1/],
+  ['wrong installed version', { FAKE_VERSION: '0.0.0' }, /12\.2\.3/],
 ]) {
   test(`rejects ${name} before npm ci`, t => {
     const { run, temp } = fixture(t);

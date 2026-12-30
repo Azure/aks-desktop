@@ -76,7 +76,7 @@ function startAppVersionResolution(): { promise: Promise<string>; cleanup: () =>
     resolvePromise(appVersion);
   };
 
-  const desktopApi = (window as { desktopApi?: DesktopAppConfigApi }).desktopApi;
+  const desktopApi = (window as unknown as { desktopApi?: DesktopAppConfigApi }).desktopApi;
   let requestTimer = 0;
   let fallbackTimer = 0;
   if (!desktopApi?.receive || !desktopApi.send) {
