@@ -15,7 +15,9 @@ const aiMocks = vi.hoisted(() => {
     unload: vi.fn(),
   };
   return {
-    ApplicationInsights: vi.fn(() => instance),
+    ApplicationInsights: vi.fn(function () {
+      return instance;
+    }),
     instance,
     trackEvent,
   };

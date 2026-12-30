@@ -15,7 +15,7 @@ export interface AppInfo {
   electronVersion: string;
 }
 
-// window.desktopApi is declared `any` by @kinvolk/headlamp-plugin; cast
+// @kinvolk/headlamp-plugin declares window.desktopApi as always present; cast
 // locally rather than redeclaring (would conflict).
 interface DesktopApiPlatform {
   platform?: NodeJS.Platform;

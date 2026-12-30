@@ -3,24 +3,11 @@
 
 /// <reference types="@kinvolk/headlamp-plugin" />
 
-import type { KubeObject } from '@kinvolk/headlamp-plugin/lib/lib/k8s/cluster';
-
-// Runtime export added in Headlamp PR 6886. Remove this declaration once the
-// published plugin SDK includes WorkloadLogs.
-declare module '@kinvolk/headlamp-plugin/lib/CommonComponents' {
-  export function WorkloadLogs(props: { item: KubeObject }): React.ReactNode;
-}
-
 // Local type augmentation for the `registerClusterProviderPreOpen` extension
 // point added to Headlamp core (frontend `plugin/registry`). It is available on
 // the runtime plugin lib, but the pinned `@kinvolk/headlamp-plugin` types do not
 // declare it yet. Remove this block once the published types include it.
 declare module '@kinvolk/headlamp-plugin/lib' {
-  // The pinned Headlamp runtime exports this API ahead of the published SDK.
-  export function registerHomeSidebarEntryFilter(
-    filter: Parameters<typeof import('@kinvolk/headlamp-plugin/lib').registerSidebarEntryFilter>[0]
-  ): void;
-
   /** Context passed to a pre-open hook when a cluster is about to be opened. */
   export interface ClusterPreOpenContext {
     /** The name of the cluster being opened. */

@@ -12,14 +12,9 @@ const aiMocks = vi.hoisted(() => {
   const unload = vi.fn();
   const config: Record<string, unknown> = {};
   const context = { location: {}, user: {} };
-  const ApplicationInsightsCtor = vi.fn().mockImplementation(() => ({
-    trackEvent,
-    loadAppInsights,
-    addTelemetryInitializer,
-    unload,
-    config,
-    context,
-  }));
+  const ApplicationInsightsCtor = vi.fn().mockImplementation(function () {
+    return { trackEvent, loadAppInsights, addTelemetryInitializer, unload, config, context };
+  });
   return {
     trackEvent,
     loadAppInsights,
@@ -98,14 +93,9 @@ beforeEach(() => {
   unload.mockClear();
   for (const key of Object.keys(config)) delete config[key];
   ApplicationInsightsCtor.mockReset();
-  ApplicationInsightsCtor.mockImplementation(() => ({
-    trackEvent,
-    loadAppInsights,
-    addTelemetryInitializer,
-    unload,
-    config,
-    context,
-  }));
+  ApplicationInsightsCtor.mockImplementation(function () {
+    return { trackEvent, loadAppInsights, addTelemetryInitializer, unload, config, context };
+  });
   context.location = {};
   context.user = {};
   registerHeadlampEventCallback.mockClear();
