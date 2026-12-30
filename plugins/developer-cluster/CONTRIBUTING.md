@@ -43,8 +43,8 @@ failures are announced to screen readers.
 * It adds the `storybook` and `storybook-build` scripts. The other scripts already use the SDK's
   commands.
 * It replaces `eslintConfig`, which drops the `no-restricted-globals` rule, and
-  `overrides`, which drops `renderkid`, `fork-ts-checker-webpack-plugin`, `jsdom`, `cheerio`
-  and `quick-temp`.
+  `overrides`, which drops `html-minifier-terser`, `renderkid`,
+  `fork-ts-checker-webpack-plugin`, `jsdom`, `cheerio` and `quick-temp`.
 * Unless you pass `--skip-package-updates`, it deletes `node_modules` and `package-lock.json`,
   installs the SDK at `--headlamp-plugin-version` (`latest` by default), runs `npm audit fix`
   and then `npm run format`, `npm run lint` and `npm run tsc`.
