@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 
-import { unparseRam } from '@kinvolk/headlamp-plugin/lib/lib/units';
+import { units } from '@kinvolk/headlamp-plugin/lib/Utils';
 
 /** Exact base-10 scaled integer representing `sign * digits * 10^scale`. */
 export interface ExactQuantity {
@@ -249,7 +249,7 @@ function doubleInteger(input: string): string {
  * Formats bytes as a human-readable memory string using binary suffixes.
  */
 export function formatMemory(bytes: number): string {
-  const { value, unit } = unparseRam(bytes);
+  const { value, unit } = units.unparseRam(bytes);
   return `${value}${unit}`;
 }
 
