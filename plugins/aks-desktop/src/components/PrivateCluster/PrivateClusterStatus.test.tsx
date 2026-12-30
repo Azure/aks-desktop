@@ -64,7 +64,10 @@ describe('PrivateClusterStatus', () => {
       setClusterSettings(name, settings);
     }
     const { result } = renderHook(() =>
-      PrivateClusterStatus({ cluster: { name, server }, error: null })
+      PrivateClusterStatus({
+        cluster: { name, server },
+        error: { status: 502, code: 'upstream_unreachable' },
+      })
     );
     expect(result.current).toBeNull();
   });
@@ -101,6 +104,18 @@ describe('PrivateClusterStatus', () => {
     expect(screen.getByRole('img', { name: 'Private cluster' })).toBeInTheDocument();
   });
 
+  test('shows Private cluster instead of the default status for a reported dial failure', () => {
+    render(
+      <StatusCell
+        cluster={{ name: 'manual-1', server: PRIVATE_SERVER }}
+        error={{ status: 502, code: 'upstream_unreachable' }}
+        defaultStatus={<span>Unavailable</span>}
+      />
+    );
+    expect(screen.getByText('Private cluster')).toBeInTheDocument();
+    expect(screen.queryByText('Unavailable')).not.toBeInTheDocument();
+  });
+
   test.each([401, 403, 503])('keeps Headlamp status for a %s response', status => {
     render(
       <StatusCell
@@ -116,6 +131,8 @@ describe('PrivateClusterStatus', () => {
   test.each([
     [408, 'Request timed-out'],
     [502, ''],
+    [502, 'TLS handshake failed'],
+    [502, 'Credential plugin failed'],
     [504, 'Gateway Timeout'],
   ])('keeps Headlamp status for HTTP %s with no known failure cause', (status, message) => {
     render(

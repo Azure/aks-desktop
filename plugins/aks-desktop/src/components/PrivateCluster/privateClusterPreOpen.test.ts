@@ -4,10 +4,12 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mockProbe = vi.hoisted(() => vi.fn());
+const mockClusterRequest = vi.hoisted(() => vi.fn());
 const mockGetManagedClusterDetails = vi.hoisted(() => vi.fn());
 const mockGetPluginTranslation = vi.hoisted(() => vi.fn());
 
 vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
+  ApiProxy: { clusterRequest: mockClusterRequest },
   getPluginTranslation: mockGetPluginTranslation,
 }));
 vi.mock('../../utils/kubernetes/apiServerReachability', () => ({
@@ -45,6 +47,44 @@ beforeEach(() => {
 
 afterEach(() => {
   localStorage.clear();
+});
+
+describe('privateClusterPreOpenHook with the reachability probe', () => {
+  beforeEach(async () => {
+    const { probeApiServer } = await vi.importActual<
+      typeof import('../../utils/kubernetes/apiServerReachability')
+    >('../../utils/kubernetes/apiServerReachability');
+    mockProbe.mockImplementation(probeApiServer);
+  });
+
+  test('shows the private message for an immediate dial failure and allows retry after recovery', async () => {
+    setClusterSettings('aks-1', { privateApiServer: true });
+    mockClusterRequest
+      .mockRejectedValueOnce(
+        Object.assign(new Error(), { status: 502, code: 'upstream_unreachable' })
+      )
+      .mockResolvedValueOnce({ gitVersion: 'v1.32.0' });
+
+    await expect(open(PUBLIC_SERVER)).rejects.toThrow(MESSAGE);
+    await expect(open(PUBLIC_SERVER)).resolves.toBeUndefined();
+    expect(mockClusterRequest).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    ['uncoded 502', Object.assign(new Error(), { status: 502 })],
+    ['401', Object.assign(new Error('Unauthorized'), { status: 401 })],
+    ['403', Object.assign(new Error('Forbidden'), { status: 403 })],
+    ['TLS', Object.assign(new Error('TLS handshake failed'), { status: 502 })],
+    ['credentials', Object.assign(new Error('Credential plugin failed'), { status: 502 })],
+    ['unknown code', Object.assign(new Error(), { status: 502, code: 'other_failure' })],
+    ['unknown error', new TypeError('Failed to fetch')],
+  ])('leaves a %s failure to Headlamp', async (_label, error) => {
+    setClusterSettings('aks-1', { privateApiServer: true });
+    mockClusterRequest.mockRejectedValueOnce(error);
+
+    await expect(open(PUBLIC_SERVER)).resolves.toBeUndefined();
+    expect(mockGetPluginTranslation).not.toHaveBeenCalled();
+  });
 });
 
 describe('privateClusterPreOpenHook', () => {

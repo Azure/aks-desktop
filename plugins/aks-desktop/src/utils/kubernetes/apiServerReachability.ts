@@ -8,16 +8,27 @@ const PROBE_TIMEOUT_MS = 5_000;
 
 /**
  * Result of {@link probeApiServer}: `unreachable` means the probe hit its own
- * deadline; `error` leaves the failure to Headlamp.
+ * deadline or Headlamp reported an upstream dial failure; `error` leaves the
+ * failure to Headlamp.
  */
 export type ApiServerProbeResult = 'reachable' | 'unreachable' | 'error';
+
+/** Whether Headlamp's cluster request reported a DNS or TCP dial failure. */
+export function isUpstreamUnreachable(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'upstream_unreachable'
+  );
+}
 
 /**
  * Asks the cluster's API server for `/version` through Headlamp with a bounded wait.
  *
  * @param cluster - Kubeconfig context name.
  * @param signal - Cancels the check; cancellation rejects instead of resolving.
- * @returns Whether the check succeeded, hit its deadline, or failed for another reason.
+ * @returns Whether the check succeeded, found the API server unreachable, or failed otherwise.
  */
 export async function probeApiServer(
   cluster: string,
@@ -36,12 +47,10 @@ export async function probeApiServer(
       signal: controller.signal,
     });
     return 'reachable';
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
-    // The cluster proxy's 502 has no body or cause code. It can mean a dial,
-    // TLS, or credential-plugin failure. Don't infer reachability from HTTP
-    // status (including gateway timeouts) or status text.
-    return controller.signal.aborted ? 'unreachable' : 'error';
+    // An uncoded 502 can also be a TLS or credential-plugin failure.
+    return controller.signal.aborted || isUpstreamUnreachable(error) ? 'unreachable' : 'error';
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);

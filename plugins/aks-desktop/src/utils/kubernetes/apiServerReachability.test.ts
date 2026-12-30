@@ -33,6 +33,16 @@ describe('probeApiServer', () => {
     );
   });
 
+  test('unreachable when the cluster proxy reports a dial failure before the deadline', async () => {
+    vi.useFakeTimers();
+    mockClusterRequest.mockRejectedValue(
+      Object.assign(statusError(502), { code: 'upstream_unreachable' })
+    );
+
+    // No clock advance: the response arrives before the probe times out.
+    await expect(probeApiServer('aks-1')).resolves.toBe('unreachable');
+  });
+
   test.each([
     [408, 'Request timed-out'],
     [502, ''],

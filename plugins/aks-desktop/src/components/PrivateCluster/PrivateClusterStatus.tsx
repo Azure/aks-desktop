@@ -6,6 +6,7 @@ import { useTranslation } from '@kinvolk/headlamp-plugin/lib';
 import { Box, Typography } from '@mui/material';
 import React from 'react';
 import { isPrivateApiServerHost } from '../../utils/azure/aksPrivateAccess';
+import { isUpstreamUnreachable } from '../../utils/kubernetes/apiServerReachability';
 import type { ClusterSettings } from '../../utils/shared/clusterSettings';
 import { useClusterSettingsValue } from '../../utils/shared/clusterSettingsStore';
 
@@ -21,8 +22,8 @@ const selectPrivateFact = (settings: ClusterSettings): boolean | undefined =>
   settings.clusterType === 'aksarc' ? false : settings.privateApiServer;
 
 /**
- * Adds a lock to Headlamp's status for private AKS clusters. The row error has
- * no reliable reachability cause, so the marker never replaces Headlamp's status.
+ * Adds a lock to Headlamp's status for private AKS clusters. Replaces the
+ * fallback status only when the cluster proxy reports a dial failure.
  * Returns `null` for every other cluster so Headlamp shows its own status.
  *
  * Headlamp calls registered status callbacks as plain functions inside their own
@@ -30,6 +31,7 @@ const selectPrivateFact = (settings: ClusterSettings): boolean | undefined =>
  */
 export default function PrivateClusterStatus({
   cluster,
+  error,
   defaultStatus,
 }: PrivateClusterStatusProps): React.ReactElement | null {
   const { t } = useTranslation();
@@ -43,7 +45,8 @@ export default function PrivateClusterStatus({
     return null;
   }
   const privateLabel = t('Private cluster');
-  const hasDefaultStatus = defaultStatus !== null && defaultStatus !== undefined;
+  const status = isUpstreamUnreachable(error) ? null : defaultStatus;
+  const hasDefaultStatus = status !== null && status !== undefined;
 
   return (
     <Box display="flex" alignItems="center" gap={1} width="fit-content">
@@ -57,7 +60,7 @@ export default function PrivateClusterStatus({
       >
         <Icon icon="mdi:lock-outline" width={16} />
       </Box>
-      {defaultStatus ?? <Typography variant="body2">{privateLabel}</Typography>}
+      {status ?? <Typography variant="body2">{privateLabel}</Typography>}
     </Box>
   );
 }
