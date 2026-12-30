@@ -2,7 +2,7 @@
 // Licensed under the Apache 2.0.
 
 import { K8s, useTranslation } from '@kinvolk/headlamp-plugin/lib';
-import Deployment from '@kinvolk/headlamp-plugin/lib/lib/k8s/deployment';
+import type Deployment from '@kinvolk/headlamp-plugin/lib/lib/k8s/deployment';
 import { useEffect, useState } from 'react';
 
 /** Basic deployment information used in deployment selector dropdown. */

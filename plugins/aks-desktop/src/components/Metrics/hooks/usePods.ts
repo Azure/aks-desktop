@@ -2,8 +2,8 @@
 // Licensed under the Apache 2.0.
 
 import { K8s } from '@kinvolk/headlamp-plugin/lib';
-import Deployment from '@kinvolk/headlamp-plugin/lib/lib/k8s/deployment';
-import Pod from '@kinvolk/headlamp-plugin/lib/lib/k8s/pod';
+import type Deployment from '@kinvolk/headlamp-plugin/lib/lib/k8s/deployment';
+import type Pod from '@kinvolk/headlamp-plugin/lib/lib/k8s/pod';
 import { useEffect, useState } from 'react';
 
 /** Pod information displayed in the pod details table. */
