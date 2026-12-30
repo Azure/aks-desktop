@@ -24,6 +24,16 @@ test('accepts ordered patch series gaps and suffixed entries', () => {
   );
 });
 
+test('orders patch series entries by number, not by text', () => {
+  const four = '9975 source 9975-change.patch\n';
+  const five = '10010 source 10010-change.patch\n';
+  assert.deepEqual(
+    parsePatchSeries(four + five).map(({ file }) => file),
+    ['9975-change.patch', '10010-change.patch']
+  );
+  assert.throws(() => parsePatchSeries(five + four));
+});
+
 test('rejects unsafe or unordered patch series entries', () => {
   for (const series of [
     '',
