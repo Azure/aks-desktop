@@ -223,6 +223,57 @@ describe('PrivateClusterStatus', () => {
     expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
   });
 
+  test('does not offer a managed cluster’s saved choice after the name becomes Arc', () => {
+    const cluster = { name: 'aks-1', server: PRIVATE_SERVER };
+    const settings = {
+      azureRegistration: { subscriptionId: 'sub-demo', resourceGroup: 'rg-demo' },
+      bastion: { id: '/bastion/old', name: 'old-bastion' },
+    };
+    setClusterSettings(cluster.name, settings);
+    preview.bastionTunnel = true;
+    render(
+      <>
+        <StatusCell cluster={cluster} />
+        <ForgetBastionMenuItem cluster={cluster} handleMenuClose={vi.fn()} />
+      </>
+    );
+    expect(screen.getByText('via old-bastion')).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Forget Bastion' })).toBeInTheDocument();
+
+    act(() => setClusterSettings(cluster.name, { ...settings, clusterType: 'aksarc' }));
+
+    expect(screen.queryByText('via old-bastion')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Find Bastions' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Forget Bastion' })).not.toBeInTheDocument();
+  });
+
+  test('closes the picker instead of starting a new search when a row changes Azure scope', async () => {
+    const cluster = { name: 'aks-1', server: PRIVATE_SERVER };
+    const firstScope = { subscriptionId: 'sub-first', resourceGroup: 'rg-first' };
+    const nextScope = { subscriptionId: 'sub-next', resourceGroup: 'rg-next' };
+    setClusterSettings(cluster.name, { azureRegistration: firstScope });
+    preview.bastionTunnel = true;
+    vi.mocked(discoverBastions).mockResolvedValue(results({ usable: [bastion('old-bastion')] }));
+    render(<StatusCell cluster={cluster} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Find Bastions' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Remember for this cluster' }));
+    const [, oldSignal] = vi.mocked(discoverBastions).mock.calls[0];
+
+    act(() => setClusterSettings(cluster.name, { azureRegistration: nextScope }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(discoverBastions).toHaveBeenCalledOnce();
+    expect(oldSignal?.aborted).toBe(true);
+    vi.mocked(discoverBastions).mockResolvedValue(results({ usable: [bastion('new-bastion')] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Find Bastions' }));
+    expect(await screen.findByRole('radio', { name: /new-bastion/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Remember for this cluster' })).not.toBeChecked();
+    expect(discoverBastions).toHaveBeenLastCalledWith(
+      { ...nextScope, clusterName: cluster.name },
+      expect.any(AbortSignal)
+    );
+  });
+
   test('shows and hides the marker when the settings store changes, without reload', () => {
     render(
       <StatusCell

@@ -29,13 +29,33 @@ const selectResourceGroup = (settings: ClusterSettings) =>
 const selectBastionName = (settings: ClusterSettings) => settings.bastion?.name;
 
 function BastionStatusActions({ clusterName }: { clusterName: string }) {
-  const { t } = useTranslation();
   const subscriptionId = useClusterSettingsValue(clusterName, selectSubscription);
   const resourceGroup = useClusterSettingsValue(clusterName, selectResourceGroup);
+  if (!subscriptionId || !resourceGroup) return null;
+  return (
+    <ScopedBastionActions
+      key={JSON.stringify([subscriptionId, resourceGroup])}
+      clusterName={clusterName}
+      subscriptionId={subscriptionId}
+      resourceGroup={resourceGroup}
+    />
+  );
+}
+
+/** Owns the open state so switching Azure resources also closes the picker. */
+function ScopedBastionActions({
+  clusterName,
+  subscriptionId,
+  resourceGroup,
+}: {
+  clusterName: string;
+  subscriptionId: string;
+  resourceGroup: string;
+}) {
+  const { t } = useTranslation();
   const bastionName = useClusterSettingsValue(clusterName, selectBastionName);
   const [open, setOpen] = React.useState(false);
   const close = React.useCallback(() => setOpen(false), []);
-  if (!subscriptionId || !resourceGroup) return null;
   return (
     <>
       {bastionName && (
@@ -46,7 +66,6 @@ function BastionStatusActions({ clusterName }: { clusterName: string }) {
       </Button>
       {open && (
         <BastionPickerDialog
-          key={JSON.stringify([subscriptionId, resourceGroup])}
           clusterName={clusterName}
           subscriptionId={subscriptionId}
           resourceGroup={resourceGroup}

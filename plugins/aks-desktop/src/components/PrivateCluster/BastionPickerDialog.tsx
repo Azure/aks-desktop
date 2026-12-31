@@ -7,7 +7,7 @@ import {
   type BastionSearchScope,
   discoverBastions,
 } from '../../utils/azure/az-bastion';
-import { rememberBastion } from '../../utils/shared/clusterSettings';
+import { getClusterSettings, rememberBastion } from '../../utils/shared/clusterSettings';
 import { openExternalUrl } from '../../utils/shared/openExternalUrl';
 import BastionPickerDialogPure, { type BastionPickerState } from './BastionPickerDialogPure';
 
@@ -52,7 +52,15 @@ export default function BastionPickerDialog({
   function done(candidate: BastionCandidate, remember: boolean) {
     if (remember) {
       try {
-        rememberBastion(clusterName, candidate);
+        // A settings write (for example, from another window) can precede the row update.
+        const { clusterType, azureRegistration } = getClusterSettings(clusterName);
+        if (
+          clusterType !== 'aksarc' &&
+          azureRegistration?.subscriptionId?.toLowerCase() === subscriptionId.toLowerCase() &&
+          azureRegistration.resourceGroup?.toLowerCase() === resourceGroup.toLowerCase()
+        ) {
+          rememberBastion(clusterName, candidate);
+        }
       } catch {
         setState({ phase: 'save-error' });
         return;

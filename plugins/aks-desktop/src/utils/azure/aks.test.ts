@@ -509,17 +509,34 @@ describe('Azure AKS utilities', () => {
     );
   });
 
-  test('allows stale scope metadata when the cluster name is not active', async () => {
-    mocks.getClusterSettings.mockReturnValue({
-      azureRegistration: { subscriptionId: 'old-sub', resourceGroup: 'old-rg' },
-    });
-    desktopRegisterAKSCluster.mockResolvedValue(successResult);
+  test.each([
+    ['same scope regardless of case', 'OLD-SUB', 'OLD-RG', false, true],
+    ['different subscription', 'new-sub', 'old-rg', false, false],
+    ['different resource group', 'old-sub', 'new-rg', false, false],
+    ['returning from an Arc context', 'old-sub', 'old-rg', true, false],
+  ])(
+    'keeps a remembered Bastion only for the same managed Azure scope: %s',
+    async (_label, subscriptionId, resourceGroup, wasArc, keep) => {
+      const bastion = { id: 'bastion-id', name: 'remembered' };
+      mocks.getClusterSettings.mockReturnValue({
+        azureRegistration: { subscriptionId: 'old-sub', resourceGroup: 'old-rg' },
+        allowedNamespaces: ['keep'],
+        ...(wasArc ? { clusterType: 'aksarc' } : {}),
+        bastion,
+      });
+      desktopRegisterAKSCluster.mockResolvedValue(successResult);
 
-    await expect(
-      registerAKSCluster('new-sub', 'new-rg', 'shared-name', undefined, false)
-    ).resolves.toEqual(successResult);
-    expect(desktopRegisterAKSCluster).toHaveBeenCalledTimes(1);
-  });
+      await expect(
+        registerAKSCluster(subscriptionId, resourceGroup, 'shared-name', undefined, false)
+      ).resolves.toEqual(successResult);
+      expect(desktopRegisterAKSCluster).toHaveBeenCalledTimes(1);
+      expect(mocks.setClusterSettings).toHaveBeenCalledWith('shared-name', {
+        azureRegistration: { subscriptionId, resourceGroup },
+        allowedNamespaces: ['keep'],
+        ...(keep ? { bastion } : {}),
+      });
+    }
+  );
 
   test('prevents concurrent registrations from losing a kubeconfig update', async () => {
     let registeredClusters: string[] = [];

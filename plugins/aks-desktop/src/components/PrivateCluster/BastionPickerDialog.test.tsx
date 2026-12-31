@@ -89,6 +89,8 @@ describe('BastionPickerDialog', () => {
 
   it('requires a pick with multiple results and stores only the chosen resource identity', async () => {
     const second = bastion('second-bastion', spoke);
+    const azureRegistration = { subscriptionId: 'SUB-DEMO', resourceGroup: 'RG-DEMO' };
+    setClusterSettings(scope.clusterName, { azureRegistration });
     const { onClose } = showPicker(results({ usable: [candidate, second] }));
     const secondRadio = await screen.findByRole('radio', { name: /second-bastion/ });
     expect(button('Done')).toBeDisabled();
@@ -98,8 +100,27 @@ describe('BastionPickerDialog', () => {
     fireEvent.click(button('Done'));
     expect(onClose).toHaveBeenCalledOnce();
     expect(getClusterSettings(scope.clusterName)).toEqual({
+      azureRegistration,
       bastion: { id: second.id, name: second.name },
     });
+  });
+
+  it('does not save if registration changed before the picker received updated props', async () => {
+    setClusterSettings(scope.clusterName, {
+      azureRegistration: {
+        subscriptionId: scope.subscriptionId,
+        resourceGroup: scope.resourceGroup,
+      },
+    });
+    const { onClose } = showPicker(results({ usable: [candidate] }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Remember for this cluster' }));
+    const replacement = {
+      azureRegistration: { subscriptionId: scope.subscriptionId, resourceGroup: 'other-rg' },
+    };
+    setClusterSettings(scope.clusterName, replacement);
+    fireEvent.click(button('Done'));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(getClusterSettings(scope.clusterName)).toEqual(replacement);
   });
 
   it('names the networks searched when no eligible Bastion is visible', async () => {

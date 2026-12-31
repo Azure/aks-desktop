@@ -13,9 +13,10 @@ interface ForgetBastionMenuItemProps {
   handleMenuClose: () => void;
 }
 
-const selectHasBastion = (settings: ClusterSettings) => Boolean(settings.bastion?.id);
+const selectHasBastion = (settings: ClusterSettings) =>
+  settings.clusterType !== 'aksarc' && Boolean(settings.bastion?.id);
 
-/** Row action shown only when the preview is on and a choice is saved. */
+/** Row action for saved managed-cluster choices, shown only when the preview is on. */
 export default function ForgetBastionMenuItem({
   cluster,
   handleMenuClose,
