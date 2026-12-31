@@ -45,6 +45,7 @@
     "test:local-plugin": "node node_modules/@headlamp-k8s/headlamp-source/source/app/node_modules/vitest/vitest.mjs run --config test/integration/local-plugin.vitest.config.mts",
     "test:local-discovery": "node node_modules/@headlamp-k8s/headlamp-source/source/app/node_modules/vitest/vitest.mjs run --config test/integration/local-discovery.vitest.config.mts",
     "test:i18n": "node --test Localize/translation-manager.test.mjs",
+    "test:live:native-azure-auth": "cross-env AZ_NATIVE_LIVE_TESTS=1 npm run test:azure-auth",
     "test:azure:list": "tsx test/live/list-azure-resources.ts",
     "test:release-signing": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test build/sign-release.test.ts",
     "test:post-build": "tsx ./build/verify-bundled-tools.ts",
@@ -171,6 +172,37 @@
     "githubOAuth": {
       "clientId": "Iv23liWWbvrfIrA6WWj5",
       "clientSecret": "5a066cc6ca8d2c6f201c45f24f2f4e62905b5d95"
+    },
+    "azureOAuth": {
+      "clientId": "04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+      "clouds": [
+        {
+          "name": "AzureCloud",
+          "authority": "https://login.microsoftonline.com",
+          "scopes": [
+            "https://management.core.windows.net//.default",
+            "https://graph.microsoft.com/.default",
+            "https://prometheus.monitor.azure.com/.default"
+          ]
+        },
+        {
+          "name": "AzureUSGovernment",
+          "authority": "https://login.microsoftonline.us",
+          "scopes": [
+            "https://management.core.usgovcloudapi.net//.default",
+            "https://graph.microsoft.us/.default"
+          ]
+        },
+        {
+          "name": "AzureChinaCloud",
+          "authority": "https://login.chinacloudapi.cn",
+          "scopes": [
+            "https://management.core.chinacloudapi.cn//.default",
+            "https://microsoftgraph.chinacloudapi.cn/.default",
+            "https://prometheus.monitor.azure.cn/.default"
+          ]
+        }
+      ]
     },
     "proxy-urls": [
       "https://artifacthub.io/api/v1/packages/*"
@@ -346,6 +378,9 @@
       {
         "environment": "development",
         "pluginLocation": "development",
+        "privateCapabilities": [
+          "azureOAuth"
+        ],
         "githubOAuth": true,
         "approvedCommands": [
           {
@@ -520,6 +555,9 @@
       {
         "environment": "production",
         "pluginLocation": "shipped",
+        "privateCapabilities": [
+          "azureOAuth"
+        ],
         "githubOAuth": true,
         "approvedCommands": [
           {
@@ -1000,7 +1038,7 @@
   },
   "headlampPatch": {
     "path": "patches/headlamp-source@0.0.0-main.fe28ef0d.patch",
-    "integrity": "sha512-MmM1zql8qj0+qzXtJwZ8/l8cMppseRsw9dbvHQkcSGFxq6qogFWmOZ+fn9oMhTIGapLK49DhBcodnmxKF4MruQ=="
+    "integrity": "sha512-cJSn4mY4pIPxkozh1ekasNIdw+8oSZwI/j35hSGpgOlsCjjlMS/PqpWtuZUaGzzTBNDq1QtwlXImULQt/DLhKA=="
   },
   "lint-staged": {
     "plugins/aks-desktop/**/*.{js,jsx,ts,tsx}": [

@@ -93,6 +93,7 @@ The current stack is pinned to Headlamp main, including merged PR #7505, at
 | `9975` | [Pluginctl install isolation, PR #9975](https://github.com/kubernetes-sigs/headlamp/pull/9975) | Prevents a hoisted parent TypeScript from building the local file dependency |
 | `10010` | [Chinese plugin locales, PR #10010](https://github.com/kubernetes-sigs/headlamp/pull/10010) | Loads `zh-Hans` and `zh-Hant` plugin translations when the app is set to Chinese |
 | `1832` | [AI Assistant product identity, PR #1832](https://github.com/headlamp-k8s/plugins/pull/1832) | Temporary legacy host marker for the currently released AI Assistant; remove after that PR ships and use the Headlamp product identity API |
+| `9978` | [Named private plugin capabilities, PR #9978](https://github.com/kubernetes-sigs/headlamp/pull/9978) | Upstream `2539cc0101fc0836c15bace465d67eb779800110`, rebased as the first mailbox commit. The second commit is AKS Desktop's private Azure implementation. When the pin includes the upstream grant, retain and rebase the product commit. |
 
 The former carried patches `5681`, `7505`, `7605`, `7683`, `8025`, `8095`,
 `8147`, `8265`, `8329`, `8354`, `8518`, `8519`, `8822`, and `8823` are included

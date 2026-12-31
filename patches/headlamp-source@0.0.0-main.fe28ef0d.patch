@@ -12,10 +12,47 @@ index 5a36a86a4ec3ed20bd0db87f75ab15382e9aae5c..917919345d1fcf0bd4c1332015bca377
          run: xvfb-run --auto-servernum npm run app:test:e2e:frontend-build
        - name: Test desktop OAuth callbacks
 diff --git a/source/app/app-build-manifest.schema.json b/source/app/app-build-manifest.schema.json
-index d0a410dcc43099dac8850793ec56f899a387090d..130983409b67c5c96959734030ae00d0451661c3 100644
+index d0a410dcc43099dac8850793ec56f899a387090d..2bd3c5870c094bb1ac62394d342ea96c2c3d740c 100644
 --- a/source/app/app-build-manifest.schema.json
 +++ b/source/app/app-build-manifest.schema.json
-@@ -96,6 +96,11 @@
+@@ -41,6 +41,36 @@
+       "description": "Optional app-owned CommonJS resource exporting configureEnvironment(environment, manifest, resourcesDirectory). Called after login-shell setup for commands and managed proxies. This is trusted application code, not a plugin entry point. The module must stay within resources and outside .plugins.",
+       "pattern": "^(?![A-Za-z]:)(?![/\\\\])(?!.*(?:^|[/\\\\])\\.plugins(?:[/\\\\]|$))(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+\\.cjs$"
+     },
++    "azureOAuth": {
++      "type": "object",
++      "description": "Optional Azure public client used for device-code sign-in by trusted product plugins.",
++      "required": ["clientId", "clouds"],
++      "additionalProperties": false,
++      "properties": {
++        "clientId": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,256}$" },
++        "clouds": {
++          "type": "array",
++          "minItems": 1,
++          "maxItems": 16,
++          "items": {
++            "type": "object",
++            "required": ["name", "authority", "scopes"],
++            "additionalProperties": false,
++            "properties": {
++              "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
++              "authority": { "type": "string", "pattern": "^https://[^/?#\\s]+$" },
++              "scopes": {
++                "type": "array",
++                "minItems": 1,
++                "maxItems": 16,
++                "uniqueItems": true,
++                "items": { "type": "string", "pattern": "^https://\\S+/\\.default$" }
++              }
++            }
++          }
++        }
++      }
++    },
+     "commandSets": {
+       "type": "object",
+       "description": "Reusable named command grant arrays. A runCommands policy composes one or more with commandSets instead of repeating commands.",
+@@ -96,6 +126,11 @@
            "minLength": 1,
            "description": "Resource-relative icon used by the packaged desktop system tray."
          },
@@ -27,6 +64,34 @@ index d0a410dcc43099dac8850793ec56f899a387090d..130983409b67c5c96959734030ae00d0
          "protocols": {
            "type": "object",
            "properties": {
+@@ -286,6 +321,17 @@
+         "githubOAuth": {
+           "type": "boolean",
+           "description": "Grants these exact plugin identities the product's top-level githubOAuth client through their private command capability. Not allowed for user-installed plugins."
++        },
++        "privateCapabilities": {
++          "type": "array",
++          "description": "Named product-owned main-process capabilities granted to these exact plugin identities. Not allowed for user-installed plugins.",
++          "maxItems": 16,
++          "uniqueItems": true,
++          "items": {
++            "type": "string",
++            "pattern": "^[a-z][A-Za-z0-9._-]{0,63}$",
++            "not": { "const": "githubOAuth" }
++          }
+         }
+       },
+       "required": ["environment", "pluginLocation", "plugins"],
+@@ -327,7 +373,8 @@
+           "then": {
+             "properties": {
+               "clusterRegistrationProviders": { "maxItems": 0 },
+-              "githubOAuth": { "const": false }
++              "githubOAuth": { "const": false },
++              "privateCapabilities": { "maxItems": 0 }
+             }
+           }
+         }
 diff --git a/source/app/e2e-tests/tests/updateChecks.spec.ts b/source/app/e2e-tests/tests/updateChecks.spec.ts
 index 80276be48034678418d4d0b08319aa36f1a12a1e..a468f800a43f06005d0b48163ed422c1f3778087 100644
 --- a/source/app/e2e-tests/tests/updateChecks.spec.ts
@@ -73,8 +138,2103 @@ index 80276be48034678418d4d0b08319aa36f1a12a1e..a468f800a43f06005d0b48163ed422c1
 +    expect(appConfig.releaseRepository).toBe('example/desktop');
    });
  });
+diff --git a/source/app/electron/azureOAuth.live.test.ts b/source/app/electron/azureOAuth.live.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5562e031ab1b0d3eada2865637746cbd129d0915
+--- /dev/null
++++ b/source/app/electron/azureOAuth.live.test.ts
+@@ -0,0 +1,103 @@
++/*
++ * Copyright 2025 The Kubernetes Authors
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
++import { randomUUID } from 'node:crypto';
++import { EventEmitter } from 'node:events';
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import type { AzureOAuthResult } from './azureOAuth';
++
++type Handler = (
++  event: IpcMainInvokeEvent,
++  payload: unknown
++) => AzureOAuthResult | Promise<AzureOAuthResult>;
++
++const handlers = vi.hoisted(() => new Map<string, Handler>());
++
++vi.mock('electron', () => ({
++  dialog: { showMessageBox: async () => ({ response: 0 }) },
++  ipcMain: {
++    handle: (channel: string, handler: Handler) => handlers.set(channel, handler),
++    removeHandler: (channel: string) => handlers.delete(channel),
++  },
++  shell: { openExternal: async () => undefined },
++}));
++
++import {
++  AZURE_OAUTH_CANCEL,
++  AZURE_OAUTH_START,
++  AZURE_OAUTH_STATUS,
++  setupAzureOAuth,
++} from './azureOAuth';
++
++let dispose: (() => void) | undefined;
++
++afterEach(() => {
++  dispose?.();
++  dispose = undefined;
++  handlers.clear();
++  vi.restoreAllMocks();
++});
++
++describe.runIf(process.env.AZ_LIVE_TESTS === '1')('Azure OAuth service (live, no sign-in)', () => {
++  it('receives a real device challenge, polls pending authorization, and cancels', async () => {
++    const startUrl = 'http://localhost:4466/';
++    const webContents = Object.assign(new EventEmitter(), { mainFrame: { url: startUrl } });
++    const mainWindow = { webContents, isDestroyed: () => false } as BrowserWindow;
++    const event = { sender: webContents, senderFrame: webContents.mainFrame } as IpcMainInvokeEvent;
++    const capability = randomUUID();
++    const sessionId = randomUUID();
++    const scope = 'https://management.core.windows.net//.default';
++    const realFetch = globalThis.fetch;
++    let pendingResponses = 0;
++    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
++      const response = await realFetch(input, init);
++      if (String(input).endsWith('/oauth2/v2.0/token')) {
++        const body: { error?: unknown } = await response.clone().json();
++        if (body.error === 'authorization_pending') pendingResponses++;
++      }
++      return response;
++    });
++    dispose = setupAzureOAuth({
++      mainWindow,
++      trustedStartUrl: startUrl,
++      config: {
++        clientId: '04b07795-8ddb-461a-bbee-02f9e1bf7b46',
++        clouds: [
++          { name: 'AzureCloud', authority: 'https://login.microsoftonline.com', scopes: [scope] },
++        ],
++      },
++      authorizeAzureOAuth: (_event, value) => value === capability,
++      isAzureOAuthCapabilityLive: value => value === capability,
++    });
++    const invoke = async (channel: string, payload: Record<string, unknown> = {}) => {
++      const handler = handlers.get(channel);
++      if (!handler) throw new Error('Azure OAuth live-test handler is missing');
++      return handler(event, { capability, sessionId, ...payload });
++    };
++
++    // Never print or approve the challenge: this test must not establish a user session.
++    const started = await invoke(AZURE_OAUTH_START, { cloud: 'AzureCloud', scope });
++    expect(started.success).toBe(true);
++    expect(started.pending).toBe(true);
++    expect(Boolean(started.prompt?.userCode)).toBe(true);
++    expect(started.prompt?.verificationUri.startsWith('https://')).toBe(true);
++    await vi.waitFor(() => expect(pendingResponses > 0).toBe(true), { timeout: 45_000 });
++    expect((await invoke(AZURE_OAUTH_STATUS)).pending).toBe(true);
++    expect((await invoke(AZURE_OAUTH_CANCEL)).success).toBe(true);
++    expect((await invoke(AZURE_OAUTH_STATUS)).success).toBe(false);
++  }, 60_000);
++});
+diff --git a/source/app/electron/azureOAuth.test.ts b/source/app/electron/azureOAuth.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5fed8221cbd12923d68d30928ef96ffa58d7938
+--- /dev/null
++++ b/source/app/electron/azureOAuth.test.ts
+@@ -0,0 +1,1084 @@
++/*
++ * Copyright 2025 The Kubernetes Authors
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++import { EventEmitter } from 'node:events';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++
++const { handlers, showMessageBox, openExternal } = vi.hoisted(() => ({
++  handlers: new Map<string, (...args: unknown[]) => unknown>(),
++  showMessageBox: vi.fn(),
++  openExternal: vi.fn(),
++}));
++
++vi.mock('electron', () => ({
++  dialog: { showMessageBox },
++  ipcMain: {
++    handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
++      handlers.set(channel, handler);
++    },
++    removeHandler: (channel: string) => handlers.delete(channel),
++  },
++  shell: { openExternal },
++}));
++
++import {
++  AZURE_OAUTH_CANCEL,
++  AZURE_OAUTH_LOGOUT,
++  AZURE_OAUTH_REQUEST,
++  AZURE_OAUTH_REQUEST_CANCEL,
++  AZURE_OAUTH_START,
++  AZURE_OAUTH_STATUS,
++  setupAzureOAuth,
++} from './azureOAuth';
++
++const START_URL = 'http://localhost:4466/';
++const CAPABILITY = 'a'.repeat(64);
++const OTHER_CAPABILITY = 'b'.repeat(64);
++const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
++const ARM_SCOPE = 'https://management.core.windows.net//.default';
++const GRAPH_SCOPE = 'https://graph.microsoft.com/.default';
++const METRICS_SCOPE = 'https://prometheus.monitor.azure.com/.default';
++const CHINA_ARM_SCOPE = 'https://management.core.chinacloudapi.cn//.default';
++const CONFIG = {
++  clientId: 'public-client',
++  clouds: [
++    {
++      name: 'AzureCloud',
++      authority: 'https://login.microsoftonline.com',
++      scopes: [ARM_SCOPE, GRAPH_SCOPE, METRICS_SCOPE],
++    },
++    {
++      name: 'AzureChinaCloud',
++      authority: 'https://login.chinacloudapi.cn',
++      scopes: [CHINA_ARM_SCOPE],
++    },
++  ],
++};
++
++class FakeWebContents extends EventEmitter {
++  mainFrame = { url: START_URL };
++}
++
++function fakeWindow() {
++  const webContents = new FakeWebContents();
++  return {
++    webContents,
++    isDestroyed: () => false,
++  };
++}
++
++type FakeWindow = ReturnType<typeof fakeWindow>;
++
++function event(window: FakeWindow) {
++  return { sender: window.webContents, senderFrame: window.webContents.mainFrame };
++}
++
++function invoke(channel: string, sender: unknown, payload?: unknown) {
++  const handler = handlers.get(channel);
++  if (!handler) throw new Error(`No handler for ${channel}`);
++  return handler(sender, payload) as Promise<any>;
++}
++
++function response(body: unknown, status = 200) {
++  return new Response(JSON.stringify(body), {
++    status,
++    headers: { 'Content-Type': 'application/json' },
++  });
++}
++
++function jwt(claims: Record<string, unknown>) {
++  return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
++}
++
++const fetchMock = vi.fn();
++let cleanup: (() => void) | undefined;
++
++function setup(window: FakeWindow, isLive = (capability: string) => capability === CAPABILITY) {
++  cleanup = setupAzureOAuth({
++    mainWindow: window as any,
++    trustedStartUrl: START_URL,
++    config: CONFIG,
++    authorizeAzureOAuth: (_event, capability) => capability === CAPABILITY,
++    isAzureOAuthCapabilityLive: isLive,
++  });
++}
++
++describe('Azure OAuth main-process capability', () => {
++  beforeEach(() => {
++    handlers.clear();
++    vi.stubGlobal('fetch', fetchMock);
++    fetchMock.mockReset();
++    showMessageBox.mockReset().mockResolvedValue({ response: 0 });
++    openExternal.mockReset().mockResolvedValue(undefined);
++    vi.useFakeTimers();
++  });
++
++  afterEach(() => {
++    cleanup?.();
++    cleanup = undefined;
++    vi.useRealTimers();
++    vi.clearAllMocks();
++    vi.unstubAllGlobals();
++  });
++
++  it('rejects an ungranted capability before making a request', async () => {
++    const window = fakeWindow();
++    setup(window);
++
++    await expect(
++      invoke(AZURE_OAUTH_START, event(window), {
++        capability: OTHER_CAPABILITY,
++        sessionId: SESSION_ID,
++        cloud: 'AzureCloud',
++        scope: ARM_SCOPE,
++      })
++    ).resolves.toEqual({ success: false, error: 'Unauthorized request' });
++    expect(fetchMock).not.toHaveBeenCalled();
++  });
++
++  it('polls in the main process and decodes UTF-8 account claims', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          message: 'Enter CODE',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant', name: 'José Müller' }),
++          expires_in: 3600,
++        })
++      );
++
++    await expect(
++      invoke(AZURE_OAUTH_START, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        cloud: 'AzureCloud',
++        scope: ARM_SCOPE,
++      })
++    ).resolves.toMatchObject({
++      success: true,
++      pending: true,
++      prompt: { userCode: 'CODE' },
++    });
++
++    await vi.advanceTimersByTimeAsync(1_000);
++    expect(fetchMock.mock.calls[1][0]).toBe(
++      'https://login.microsoftonline.com/organizations/oauth2/v2.0/token'
++    );
++    expect(fetchMock.mock.calls[1][1]).toMatchObject({
++      credentials: 'omit',
++      redirect: 'error',
++    });
++
++    expect(
++      invoke(AZURE_OAUTH_STATUS, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++      })
++    ).toEqual({
++      success: true,
++      pending: false,
++      account: { username: 'José Müller', tenantId: 'home-tenant' },
++    });
++    expect(showMessageBox).toHaveBeenCalledWith(
++      window,
++      expect.objectContaining({
++        title: 'Sign in to Azure',
++        message: 'Enter code CODE',
++      })
++    );
++    expect(openExternal).toHaveBeenCalledWith('https://microsoft.com/devicelogin');
++  });
++
++  it('uses the selected sovereign authority and scope', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock.mockResolvedValueOnce(
++      response({
++        device_code: 'device-code',
++        user_code: 'CODE',
++        verification_uri: 'https://microsoft.com/devicelogin',
++        expires_in: 900,
++        interval: 1,
++      })
++    );
++
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureChinaCloud',
++      scope: CHINA_ARM_SCOPE,
++    });
++
++    expect(fetchMock.mock.calls[0][0]).toBe(
++      'https://login.chinacloudapi.cn/organizations/oauth2/v2.0/devicecode'
++    );
++    expect(String(fetchMock.mock.calls[0][1].body)).toContain(
++      `scope=${encodeURIComponent(CHINA_ARM_SCOPE)}`
++    );
++    expect(fetchMock.mock.calls[0][1]).toMatchObject({
++      credentials: 'omit',
++      redirect: 'error',
++    });
++  });
++
++  it('shares refresh state while keeping bearer tokens inside the main process', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'graph-token',
++          refresh_token: 'rotated-refresh-token',
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(response({ value: 1 }))
++      .mockResolvedValueOnce(response({ value: 2 }));
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    const request = {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      scope: GRAPH_SCOPE,
++      tenantId: 'guest-tenant',
++      url: 'https://graph.microsoft.com/v1.0/users',
++      method: 'GET',
++    };
++    const [first, second] = await Promise.all([
++      invoke(AZURE_OAUTH_REQUEST, event(window), request),
++      invoke(AZURE_OAUTH_REQUEST, event(window), request),
++    ]);
++
++    expect(first).toMatchObject({
++      success: true,
++      response: { status: 200 },
++    });
++    expect([first.response?.bodyText, second.response?.bodyText].sort()).toEqual([
++      JSON.stringify({ value: 1 }),
++      JSON.stringify({ value: 2 }),
++    ]);
++    expect(second).not.toHaveProperty('accessToken');
++    expect(first).not.toHaveProperty('accessToken');
++    expect(fetchMock).toHaveBeenCalledTimes(5);
++    expect(fetchMock.mock.calls[2][0]).toBe(
++      'https://login.microsoftonline.com/guest-tenant/oauth2/v2.0/token'
++    );
++    expect(String(fetchMock.mock.calls[2][1].body)).toContain('refresh_token=refresh-token');
++    expect(fetchMock.mock.calls[3][1].headers).toMatchObject({
++      Authorization: 'Bearer graph-token',
++    });
++    expect(fetchMock.mock.calls[3][1]).toMatchObject({ redirect: 'error' });
++  });
++
++  it('retries a rejected bearer in the main process without returning it', async () => {
++    const window = fakeWindow();
++    setup(window);
++    const rejected = new Response('rejected', { status: 401 });
++    const cancelRejected = vi.spyOn(rejected.body!, 'cancel');
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(response({ access_token: 'metrics-a', expires_in: 3600 }))
++      .mockResolvedValueOnce(rejected)
++      .mockResolvedValueOnce(
++        response({ access_token: 'metrics-a-fresh', refresh_token: 'rotated', expires_in: 3600 })
++      )
++      .mockResolvedValueOnce(response({ status: 'success', data: { result: [] } }));
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1000);
++    const result = await invoke(AZURE_OAUTH_REQUEST, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      scope: METRICS_SCOPE,
++      tenantId: 'tenant-a',
++      url: 'https://prometheus.monitor.azure.com/query',
++      method: 'POST',
++      bodyText: 'query=up',
++      contentType: 'application/x-www-form-urlencoded',
++    });
++    expect(result).toMatchObject({ success: true, response: { status: 200 } });
++    expect(cancelRejected).toHaveBeenCalledOnce();
++    expect(result).not.toHaveProperty('accessToken');
++    expect(fetchMock).toHaveBeenCalledTimes(6);
++    expect(fetchMock.mock.calls[5][1].headers).toMatchObject({
++      Authorization: 'Bearer metrics-a-fresh',
++    });
++    expect(new URLSearchParams(fetchMock.mock.calls[4][1].body).get('scope')).toBe(METRICS_SCOPE);
++  });
++
++  it('rejects request destinations outside the selected scope origin', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      );
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    await expect(
++      invoke(AZURE_OAUTH_REQUEST, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        scope: ARM_SCOPE,
++        url: 'https://attacker.example/collect',
++        method: 'GET',
++      })
++    ).resolves.toMatchObject({ success: false, error: 'Azure request destination is not allowed' });
++    expect(fetchMock).toHaveBeenCalledTimes(2);
++  });
++
++  it('allows only the required Microsoft Graph paths and methods', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(response({ access_token: 'graph-token', expires_in: 3600 }))
++      .mockResolvedValueOnce(response({ value: 'users' }))
++      .mockResolvedValueOnce(response({ value: 'user' }))
++      .mockResolvedValueOnce(response({ value: 'special-user' }))
++      .mockResolvedValueOnce(response({ value: ['id'] }));
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    for (const [method, path] of [
++      ['GET', '/v1.0/me'],
++      ['POST', '/v1.0/users'],
++      ['GET', '/v1.0/directoryObjects/getByIds'],
++      ['GET', '/v1.0/users/id/memberOf'],
++    ]) {
++      await expect(
++        invoke(AZURE_OAUTH_REQUEST, event(window), {
++          capability: CAPABILITY,
++          sessionId: SESSION_ID,
++          scope: GRAPH_SCOPE,
++          url: `https://graph.microsoft.com${path}`,
++          method,
++        })
++      ).resolves.toMatchObject({
++        success: false,
++        error: 'Azure request destination is not allowed',
++      });
++    }
++    expect(fetchMock).toHaveBeenCalledTimes(2);
++
++    for (const request of [
++      {
++        url: 'https://graph.microsoft.com/v1.0/users?$select=id',
++        method: 'GET',
++      },
++      {
++        url: 'https://graph.microsoft.com/v1.0/users/user%40contoso.com',
++        method: 'GET',
++      },
++      {
++        url: "https://graph.microsoft.com/v1.0/users('%24special%40contoso.com')",
++        method: 'GET',
++      },
++      {
++        url: 'https://graph.microsoft.com/v1.0/directoryObjects/getByIds',
++        method: 'POST',
++        bodyText: '{"ids":["id"]}',
++        contentType: 'application/json',
++      },
++    ]) {
++      await expect(
++        invoke(AZURE_OAUTH_REQUEST, event(window), {
++          capability: CAPABILITY,
++          sessionId: SESSION_ID,
++          scope: GRAPH_SCOPE,
++          ...request,
++        })
++      ).resolves.toMatchObject({ success: true, response: { status: 200 } });
++    }
++    expect(fetchMock).toHaveBeenCalledTimes(7);
++  });
++
++  it('allows a validated Azure Monitor workspace hostname', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(response({ access_token: 'metrics-token', expires_in: 3600 }))
++      .mockResolvedValueOnce(response({ status: 'success', data: { result: [] } }));
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    await expect(
++      invoke(AZURE_OAUTH_REQUEST, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        scope: METRICS_SCOPE,
++        url: 'https://workspace-123.eastus.prometheus.monitor.azure.com/api/v1/query',
++        method: 'GET',
++      })
++    ).resolves.toMatchObject({ success: true, response: { status: 200 } });
++    await expect(
++      invoke(AZURE_OAUTH_REQUEST, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        scope: METRICS_SCOPE,
++        url: 'https://workspace-123.eastus.attacker.example/api/v1/query',
++        method: 'GET',
++      })
++    ).resolves.toMatchObject({
++      success: false,
++      error: 'Azure request destination is not allowed',
++    });
++  });
++
++  it('classifies resource transport failures for safe renderer retries', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockRejectedValueOnce(new TypeError('socket reset'));
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    await expect(
++      invoke(AZURE_OAUTH_REQUEST, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        scope: ARM_SCOPE,
++        url: 'https://management.azure.com/subscriptions',
++        method: 'GET',
++      })
++    ).resolves.toMatchObject({ success: false, transportError: true });
++  });
++
++  it('cancels an active request before Azure receives the resource write', async () => {
++    const window = fakeWindow();
++    setup(window);
++    let resourceSignal: AbortSignal | undefined;
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockImplementationOnce(async (_url: string, init: RequestInit) => {
++        resourceSignal = init.signal!;
++        return new Promise((_resolve, reject) => {
++          init.signal!.addEventListener('abort', () => reject(new Error('aborted')), {
++            once: true,
++          });
++        });
++      });
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++    const requestId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
++    const pending = invoke(AZURE_OAUTH_REQUEST, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      requestId,
++      scope: ARM_SCOPE,
++      url: 'https://management.azure.com/subscriptions',
++      method: 'PUT',
++      bodyText: '{}',
++      contentType: 'application/json',
++    });
++    await vi.waitFor(() => expect(resourceSignal).toBeDefined());
++
++    await invoke(AZURE_OAUTH_REQUEST_CANCEL, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      requestId,
++    });
++
++    expect(resourceSignal?.aborted).toBe(true);
++    await expect(pending).resolves.toMatchObject({
++      success: false,
++      error: 'Azure sign-in was cancelled',
++    });
++  });
++
++  it('keeps the timeout active while a successful body is being consumed', async () => {
++    const window = fakeWindow();
++    setup(window);
++    const body = response({ ok: true });
++    const originalText = body.text.bind(body);
++    body.text = vi.fn(
++      () =>
++        new Promise<string>(resolve => {
++          setTimeout(() => originalText().then(resolve), 100);
++        })
++    );
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(body);
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++    const request = invoke(AZURE_OAUTH_REQUEST, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      scope: ARM_SCOPE,
++      url: 'https://management.azure.com/subscriptions',
++      method: 'GET',
++      timeoutMs: 10,
++    });
++    await vi.advanceTimersByTimeAsync(11);
++
++    await expect(request).resolves.toMatchObject({
++      success: false,
++      error: 'Azure request timed out',
++    });
++  });
++
++  it.each([
++    'AADSTS53000: Device is not compliant with Conditional Access.',
++    'AADSTS53003: Access has been blocked by Conditional Access.',
++    'AADSTS50076: Multi-factor authentication is required.',
++    'AADSTS50079: Multi-factor authentication enrollment is required.',
++    'AADSTS65001: User or admin consent is required.',
++  ])('keeps Conditional Access, MFA, or consent error scoped: %s', async errorDescription => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(
++        response(
++          {
++            error: 'invalid_grant',
++            error_description: errorDescription,
++          },
++          400
++        )
++      )
++      .mockResolvedValueOnce(response({ value: 'arm-still-valid' }));
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    const failed = await invoke(AZURE_OAUTH_REQUEST, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      scope: GRAPH_SCOPE,
++      tenantId: 'guest-tenant',
++      url: 'https://graph.microsoft.com/v1.0/users',
++      method: 'GET',
++    });
++    expect(failed).toMatchObject({ success: false });
++    expect(failed).not.toHaveProperty('sessionExpired');
++    expect(
++      invoke(AZURE_OAUTH_STATUS, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++      })
++    ).toMatchObject({
++      success: true,
++      pending: false,
++    });
++    await expect(
++      invoke(AZURE_OAUTH_REQUEST, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        scope: ARM_SCOPE,
++        url: 'https://management.azure.com/subscriptions',
++        method: 'GET',
++      })
++    ).resolves.toMatchObject({
++      success: true,
++      response: { status: 200, bodyText: '{"value":"arm-still-valid"}' },
++    });
++  });
++
++  it('invalidates every tenant after token-wide refresh expiry', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(
++        response(
++          {
++            error: 'invalid_grant',
++            error_description: 'AADSTS700082: The refresh token has expired.',
++            suberror: 'bad_token',
++          },
++          400
++        )
++      );
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    await expect(
++      invoke(AZURE_OAUTH_REQUEST, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        scope: GRAPH_SCOPE,
++        tenantId: 'guest-tenant',
++        url: 'https://graph.microsoft.com/v1.0/users',
++        method: 'GET',
++      })
++    ).resolves.toMatchObject({ success: false, sessionExpired: true });
++  });
++
++  it('does not return a response after capability revocation during body consumption', async () => {
++    const window = fakeWindow();
++    let live = true;
++    setup(window, capability => live && capability === CAPABILITY);
++    let startBody!: () => void;
++    let finishBody!: () => void;
++    const bodyStarted = new Promise<void>(resolve => {
++      startBody = resolve;
++    });
++    const finish = new Promise<void>(resolve => {
++      finishBody = resolve;
++    });
++    const encoder = new TextEncoder();
++    const body = new ReadableStream<Uint8Array>({
++      async pull(controller) {
++        startBody();
++        await finish;
++        controller.enqueue(encoder.encode(JSON.stringify({ ok: true })));
++        controller.close();
++      },
++    });
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'graph-token',
++          refresh_token: 'refresh-token',
++          expires_in: 3600,
++        })
++      )
++      .mockResolvedValueOnce(new Response(body, { status: 200 }));
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    const pending = invoke(AZURE_OAUTH_REQUEST, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      scope: GRAPH_SCOPE,
++      tenantId: 'guest-tenant',
++      url: 'https://graph.microsoft.com/v1.0/users',
++      method: 'GET',
++    });
++    await bodyStarted;
++    live = false;
++    finishBody();
++
++    await expect(pending).resolves.toMatchObject({
++      success: false,
++      error: 'Azure sign-in was cancelled',
++    });
++  });
++
++  it('preserves expiry after a cancelled request waits on a failing shared refresh', async () => {
++    const window = fakeWindow();
++    setup(window);
++    let finishRefresh!: (value: Response) => void;
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          access_token: 'arm-token',
++          refresh_token: 'refresh-token',
++          id_token: jwt({ tid: 'home-tenant' }),
++          expires_in: 3600,
++        })
++      )
++      .mockReturnValueOnce(
++        new Promise(resolve => {
++          finishRefresh = resolve;
++        })
++      );
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await vi.advanceTimersByTimeAsync(1_000);
++
++    const requestId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
++    const cancelled = invoke(AZURE_OAUTH_REQUEST, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      requestId,
++      scope: GRAPH_SCOPE,
++      tenantId: 'guest-tenant',
++      url: 'https://graph.microsoft.com/v1.0/users',
++      method: 'GET',
++    });
++    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
++    await invoke(AZURE_OAUTH_REQUEST_CANCEL, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      requestId,
++    });
++    await expect(cancelled).resolves.toMatchObject({
++      success: false,
++      error: 'Azure sign-in was cancelled',
++    });
++
++    finishRefresh(
++      response(
++        {
++          error: 'invalid_grant',
++          error_description: 'AADSTS700082: The refresh token has expired.',
++          suberror: 'bad_token',
++        },
++        400
++      )
++    );
++    await expect(
++      invoke(AZURE_OAUTH_REQUEST, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        scope: GRAPH_SCOPE,
++        tenantId: 'guest-tenant',
++        url: 'https://graph.microsoft.com/v1.0/users',
++        method: 'GET',
++      })
++    ).resolves.toMatchObject({ success: false, sessionExpired: true });
++  });
++
++  it.each([AZURE_OAUTH_CANCEL, AZURE_OAUTH_LOGOUT])(
++    '%s clears the capability session',
++    async channel => {
++      const window = fakeWindow();
++      setup(window);
++      fetchMock.mockResolvedValueOnce(
++        response({
++          device_code: 'device-code',
++          user_code: 'CODE',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      );
++      await invoke(AZURE_OAUTH_START, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++        cloud: 'AzureCloud',
++        scope: ARM_SCOPE,
++      });
++
++      expect(
++        invoke(channel, event(window), {
++          capability: CAPABILITY,
++          sessionId: SESSION_ID,
++        })
++      ).toEqual({ success: true });
++      expect(
++        invoke(AZURE_OAUTH_STATUS, event(window), {
++          capability: CAPABILITY,
++          sessionId: SESSION_ID,
++        })
++      ).toEqual({
++        success: false,
++        error: 'Azure login is required',
++      });
++    }
++  );
++
++  it('does not let stale cleanup clear a newer session', async () => {
++    const window = fakeWindow();
++    setup(window);
++    fetchMock
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'old-device-code',
++          user_code: 'OLD',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      )
++      .mockResolvedValueOnce(
++        response({
++          device_code: 'new-device-code',
++          user_code: 'NEW',
++          verification_uri: 'https://microsoft.com/devicelogin',
++          expires_in: 900,
++          interval: 1,
++        })
++      );
++    const newerSessionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: SESSION_ID,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++    await invoke(AZURE_OAUTH_START, event(window), {
++      capability: CAPABILITY,
++      sessionId: newerSessionId,
++      cloud: 'AzureCloud',
++      scope: ARM_SCOPE,
++    });
++
++    expect(
++      invoke(AZURE_OAUTH_CANCEL, event(window), {
++        capability: CAPABILITY,
++        sessionId: SESSION_ID,
++      })
++    ).toEqual({ success: false, error: 'Azure login is required' });
++    expect(
++      invoke(AZURE_OAUTH_STATUS, event(window), {
++        capability: CAPABILITY,
++        sessionId: newerSessionId,
++      })
++    ).toEqual({ success: true, pending: true });
++  });
++});
+diff --git a/source/app/electron/azureOAuth.ts b/source/app/electron/azureOAuth.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6304ee1d578a2bdac9a03c7b7dbce93525eb701
+--- /dev/null
++++ b/source/app/electron/azureOAuth.ts
+@@ -0,0 +1,890 @@
++/*
++ * Copyright 2025 The Kubernetes Authors
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
++import { dialog, ipcMain, shell } from 'electron';
++import type { BuildManifest } from '../scripts/build-manifest';
++import { isTrustedDocumentUrl } from './secureStorage';
++
++export const AZURE_OAUTH_START = 'azure-oauth-start';
++export const AZURE_OAUTH_STATUS = 'azure-oauth-status';
++export const AZURE_OAUTH_REQUEST = 'azure-oauth-request';
++export const AZURE_OAUTH_REQUEST_CANCEL = 'azure-oauth-request-cancel';
++export const AZURE_OAUTH_CANCEL = 'azure-oauth-cancel';
++export const AZURE_OAUTH_LOGOUT = 'azure-oauth-logout';
++
++const REQUEST_TIMEOUT_MS = 30_000;
++const MAX_REQUEST_BODY_BYTES = 1_000_000;
++const REFRESH_MARGIN_MS = 5 * 60 * 1000;
++const TENANT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9.-]{0,255}$/;
++const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
++const UNAUTHORIZED = 'Unauthorized request';
++const NOT_AVAILABLE = 'Azure authentication is not available in this build.';
++const CANCELLED = 'Azure sign-in was cancelled';
++
++type AzureOAuthConfig = NonNullable<BuildManifest['azureOAuth']>;
++type AzureCloud = AzureOAuthConfig['clouds'][number];
++
++export interface AzureOAuthResult {
++  success: boolean;
++  error?: string;
++  code?: string;
++  transportError?: boolean;
++  sessionExpired?: boolean;
++  pending?: boolean;
++  account?: { username?: string; tenantId?: string };
++  prompt?: { userCode: string; verificationUri: string; message: string };
++  response?: {
++    status: number;
++    headers: Record<string, string>;
++    bodyText: string;
++  };
++}
++
++export interface AzureOAuthOptions {
++  mainWindow: BrowserWindow;
++  trustedStartUrl: string;
++  config?: AzureOAuthConfig;
++  authorizeAzureOAuth?: (event: IpcMainInvokeEvent, capability: string) => boolean;
++  isAzureOAuthCapabilityLive?: (capability: string) => boolean;
++  fetchAzure?: typeof fetch;
++}
++
++interface OAuthToken {
++  token: string;
++  expiresOnTimestamp: number;
++}
++
++interface Session {
++  id: string;
++  generation: number;
++  cloud: AzureCloud;
++  pending: boolean;
++  error?: OAuthFailure;
++  refreshToken?: string;
++  homeTenantId?: string;
++  username?: string;
++  controller: AbortController;
++  tokens: Map<string, Promise<OAuthToken>>;
++  refreshTail: Promise<void>;
++}
++
++interface ActiveRequest {
++  capability: string;
++  session: Session;
++  controller: AbortController;
++}
++
++interface TokenResponse {
++  access_token?: unknown;
++  expires_in?: unknown;
++  refresh_token?: unknown;
++  id_token?: unknown;
++}
++
++let activeCleanup: (() => void) | null = null;
++
++class OAuthFailure extends Error {
++  constructor(
++    message: string,
++    readonly code?: string,
++    readonly sessionExpired = false,
++    readonly suberror?: string
++  ) {
++    super(message);
++  }
++}
++
++function failureResult(error: unknown, transportError = false): AzureOAuthResult {
++  const failure =
++    error instanceof OAuthFailure
++      ? error
++      : new OAuthFailure(error instanceof Error ? error.message : 'Azure authentication failed');
++  return {
++    success: false,
++    error: failure.message,
++    ...(failure.code && { code: failure.code }),
++    ...(failure.sessionExpired && { sessionExpired: true }),
++    ...(transportError && { transportError: true }),
++  };
++}
++
++function parseOAuthFailure(body: unknown): OAuthFailure {
++  const details =
++    body && typeof body === 'object'
++      ? (body as { error?: unknown; error_description?: unknown; suberror?: unknown })
++      : undefined;
++  return new OAuthFailure(
++    typeof details?.error_description === 'string'
++      ? details.error_description
++      : 'Azure authentication failed',
++    typeof details?.error === 'string' ? details.error : undefined,
++    false,
++    typeof details?.suberror === 'string' ? details.suberror : undefined
++  );
++}
++
++async function readJson(response: Response): Promise<unknown> {
++  const text = await response.text();
++  if (!text) return undefined;
++  try {
++    return JSON.parse(text);
++  } catch {
++    return undefined;
++  }
++}
++
++async function postForm(
++  url: string,
++  values: Record<string, string>,
++  signal: AbortSignal,
++  timeout = REQUEST_TIMEOUT_MS,
++  fetchAzure: typeof fetch = fetch
++): Promise<{ response: Response; body: unknown }> {
++  const controller = new AbortController();
++  const abort = () => controller.abort(signal.reason);
++  signal.addEventListener('abort', abort, { once: true });
++  const timer = setTimeout(
++    () => controller.abort(new OAuthFailure('Azure request timed out')),
++    timeout
++  );
++  try {
++    const response = await fetchAzure(url, {
++      method: 'POST',
++      headers: {
++        'Content-Type': 'application/x-www-form-urlencoded',
++        'x-ms-useragent': 'HEADLAMP-DESKTOP',
++      },
++      body: new URLSearchParams(values),
++      credentials: 'omit',
++      redirect: 'error',
++      signal: controller.signal,
++    });
++    return { response, body: await readJson(response) };
++  } catch (error) {
++    if (signal.aborted) throw new OAuthFailure(CANCELLED);
++    if (controller.signal.aborted) throw new OAuthFailure('Azure request timed out');
++    throw error;
++  } finally {
++    clearTimeout(timer);
++    signal.removeEventListener('abort', abort);
++  }
++}
++
++function decodeClaims(token: unknown): Record<string, unknown> {
++  if (typeof token !== 'string') return {};
++  try {
++    const payload = token.split('.')[1];
++    if (!payload) return {};
++    return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
++  } catch {
++    return {};
++  }
++}
++
++function validateToken(body: unknown): { token: OAuthToken; response: TokenResponse } {
++  const response = (body ?? {}) as TokenResponse;
++  const expiresIn = Number(response.expires_in);
++  if (
++    typeof response.access_token !== 'string' ||
++    !response.access_token ||
++    !Number.isFinite(expiresIn) ||
++    expiresIn <= 0
++  ) {
++    throw new OAuthFailure('Invalid Azure authentication response');
++  }
++  return {
++    token: {
++      token: response.access_token,
++      expiresOnTimestamp: Date.now() + expiresIn * 1000,
++    },
++    response,
++  };
++}
++
++function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
++  if (signal.aborted) return Promise.reject(signal.reason);
++  return new Promise((resolve, reject) => {
++    const abort = () => reject(signal.reason ?? new OAuthFailure(CANCELLED));
++    signal.addEventListener('abort', abort, { once: true });
++    promise.then(
++      value => {
++        signal.removeEventListener('abort', abort);
++        resolve(value);
++      },
++      error => {
++        signal.removeEventListener('abort', abort);
++        reject(error);
++      }
++    );
++  });
++}
++
++function isTokenWideFailure(error: OAuthFailure): boolean {
++  return error.suberror?.toLowerCase() === 'bad_token';
++}
++
++function tokenEndpoint(cloud: AzureCloud, tenant = 'organizations'): string {
++  return `${cloud.authority}/${encodeURIComponent(tenant)}/oauth2/v2.0/token`;
++}
++
++export function setupAzureOAuth(options: AzureOAuthOptions): () => void {
++  activeCleanup?.();
++  const {
++    mainWindow,
++    trustedStartUrl,
++    config,
++    authorizeAzureOAuth,
++    isAzureOAuthCapabilityLive,
++    fetchAzure = fetch,
++  } = options;
++  const sessions = new Map<string, Session>();
++  const generations = new Map<string, number>();
++  let disposed = false;
++
++  const isTrustedRenderer = () =>
++    !disposed &&
++    !mainWindow.isDestroyed() &&
++    isTrustedDocumentUrl(mainWindow.webContents.mainFrame.url, trustedStartUrl);
++  const isAuthorized = (event: IpcMainInvokeEvent, capability: unknown): capability is string =>
++    typeof capability === 'string' &&
++    event.sender === mainWindow.webContents &&
++    event.senderFrame === mainWindow.webContents.mainFrame &&
++    isTrustedRenderer() &&
++    authorizeAzureOAuth?.(event, capability) === true;
++  const isLive = (capability: string) =>
++    isTrustedRenderer() && isAzureOAuthCapabilityLive?.(capability) === true;
++  const cloudFor = (name: unknown): AzureCloud | undefined =>
++    typeof name === 'string' ? config?.clouds.find(cloud => cloud.name === name) : undefined;
++  const scopeAllowed = (cloud: AzureCloud, scope: unknown): scope is string =>
++    typeof scope === 'string' && cloud.scopes.includes(scope);
++  const allowedRequestDestination = (
++    cloud: AzureCloud,
++    scope: string,
++    url: URL,
++    method: string
++  ): boolean => {
++    const origins: Record<string, Record<string, string>> = {
++      AzureCloud: {
++        'https://management.core.windows.net//.default': 'https://management.azure.com',
++        'https://graph.microsoft.com/.default': 'https://graph.microsoft.com',
++        'https://prometheus.monitor.azure.com/.default': 'https://prometheus.monitor.azure.com',
++      },
++      AzureUSGovernment: {
++        'https://management.core.usgovcloudapi.net//.default':
++          'https://management.usgovcloudapi.net',
++        'https://graph.microsoft.us/.default': 'https://graph.microsoft.us',
++      },
++      AzureChinaCloud: {
++        'https://management.core.chinacloudapi.cn//.default': 'https://management.chinacloudapi.cn',
++        'https://microsoftgraph.chinacloudapi.cn/.default':
++          'https://microsoftgraph.chinacloudapi.cn',
++        'https://prometheus.monitor.azure.cn/.default': 'https://prometheus.monitor.azure.cn',
++      },
++    };
++    const expectedOrigin = origins[cloud.name]?.[scope];
++    if (!expectedOrigin || url.protocol !== 'https:' || url.username || url.password || url.port) {
++      return false;
++    }
++    if (url.origin === expectedOrigin) {
++      if (
++        scope === 'https://graph.microsoft.com/.default' ||
++        scope === 'https://graph.microsoft.us/.default' ||
++        scope === 'https://microsoftgraph.chinacloudapi.cn/.default'
++      ) {
++        return (
++          (method === 'GET' &&
++            (url.pathname === '/v1.0/users' ||
++              /^\/v1\.0\/users\/[^/]+$/.test(url.pathname) ||
++              /^\/v1\.0\/users\('[^/']+'\)$/.test(url.pathname))) ||
++          (method === 'POST' && url.pathname === '/v1.0/directoryObjects/getByIds')
++        );
++      }
++      return true;
++    }
++    const monitorSuffix =
++      cloud.name === 'AzureCloud'
++        ? 'prometheus.monitor.azure.com'
++        : cloud.name === 'AzureChinaCloud'
++        ? 'prometheus.monitor.azure.cn'
++        : undefined;
++    if (!monitorSuffix || (!scope.endsWith(`//.default`) && !scope.endsWith('/.default')))
++      return false;
++    const workspacePattern =
++      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
++    return (
++      expectedOrigin.includes('prometheus.monitor') &&
++      url.hostname.endsWith(`.${monitorSuffix}`) &&
++      workspacePattern.test(url.hostname.slice(0, -(monitorSuffix.length + 1)))
++    );
++  };
++  const validSessionId = (sessionId: unknown): sessionId is string =>
++    typeof sessionId === 'string' && SESSION_ID_PATTERN.test(sessionId);
++  const validRequestId = validSessionId;
++  const activeRequests = new Map<string, ActiveRequest>();
++
++  const clearSession = (capability: string) => {
++    generations.set(capability, (generations.get(capability) ?? 0) + 1);
++    sessions.get(capability)?.controller.abort();
++    sessions.delete(capability);
++  };
++
++  const current = (capability: string, generation: number) =>
++    isLive(capability) &&
++    generations.get(capability) === generation &&
++    sessions.get(capability)?.generation === generation;
++
++  const loadSessionToken = async (
++    capability: string,
++    session: Session,
++    scope: string,
++    tenantId?: string,
++    rejectedToken?: string
++  ): Promise<OAuthToken> => {
++    const key = `${tenantId ?? ''}|${scope}`;
++    const cached = session.tokens.get(key);
++    if (cached) {
++      const token = await cached;
++      if (session.tokens.get(key) !== cached) {
++        return loadSessionToken(capability, session, scope, tenantId, rejectedToken);
++      }
++      if (
++        token.expiresOnTimestamp - REFRESH_MARGIN_MS > Date.now() &&
++        token.token !== rejectedToken
++      ) {
++        return token;
++      }
++    }
++    const pending = (async () => {
++      const previous = session.refreshTail;
++      let releaseRefresh!: () => void;
++      session.refreshTail = new Promise(resolve => {
++        releaseRefresh = resolve;
++      });
++      await previous;
++      try {
++        if (!current(capability, session.generation)) throw new OAuthFailure(CANCELLED);
++        const credential = session.refreshToken;
++        if (!credential) throw session.error ?? new OAuthFailure('Azure login is required');
++        const { response, body } = await postForm(
++          tokenEndpoint(session.cloud, tenantId ?? session.homeTenantId),
++          {
++            client_id: config!.clientId,
++            grant_type: 'refresh_token',
++            refresh_token: credential,
++            scope,
++          },
++          session.controller.signal,
++          REQUEST_TIMEOUT_MS,
++          fetchAzure
++        );
++        if (!response.ok) {
++          const error = parseOAuthFailure(body);
++          if (isTokenWideFailure(error)) {
++            session.refreshToken = undefined;
++            session.tokens.clear();
++            session.error = new OAuthFailure(error.message, error.code, true);
++          }
++          throw session.error ?? error;
++        }
++        const validated = validateToken(body);
++        if (
++          credential === session.refreshToken &&
++          typeof validated.response.refresh_token === 'string' &&
++          validated.response.refresh_token
++        ) {
++          session.refreshToken = validated.response.refresh_token;
++        }
++        return validated.token;
++      } finally {
++        releaseRefresh();
++      }
++    })();
++    session.tokens.set(key, pending);
++    pending.catch(() => {
++      if (session.tokens.get(key) === pending) session.tokens.delete(key);
++    });
++    return pending;
++  };
++
++  const poll = async (
++    capability: string,
++    session: Session,
++    deviceCode: string,
++    intervalSeconds: number,
++    expiresInSeconds: number,
++    scope: string
++  ) => {
++    const deadline = Date.now() + expiresInSeconds * 1000;
++    let interval = intervalSeconds;
++    while (current(capability, session.generation)) {
++      const remaining = deadline - Date.now();
++      if (remaining <= 0) throw new OAuthFailure('Azure device login expired', 'expired_token');
++      await new Promise(resolve => setTimeout(resolve, Math.min(interval * 1000, remaining)));
++      if (!current(capability, session.generation)) return;
++      let response: Response;
++      let body: unknown;
++      try {
++        ({ response, body } = await postForm(
++          tokenEndpoint(session.cloud),
++          {
++            client_id: config!.clientId,
++            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
++            device_code: deviceCode,
++          },
++          session.controller.signal,
++          Math.min(REQUEST_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
++          fetchAzure
++        ));
++      } catch (error) {
++        if (!current(capability, session.generation)) return;
++        if (Date.now() >= deadline) throw new OAuthFailure('Azure device login expired');
++        if (error instanceof OAuthFailure && error.message === CANCELLED) return;
++        continue;
++      }
++      if (!response.ok) {
++        const error = parseOAuthFailure(body);
++        if (error.code === 'authorization_pending') continue;
++        if (error.code === 'slow_down') {
++          interval += 5;
++          continue;
++        }
++        if (response.status === 429 || response.status >= 500) continue;
++        throw error;
++      }
++      const { token, response: tokens } = validateToken(body);
++      if (!current(capability, session.generation)) return;
++      if (typeof tokens.refresh_token !== 'string' || !tokens.refresh_token) {
++        throw new OAuthFailure('Azure authentication response did not include a refresh token');
++      }
++      const claims = decodeClaims(tokens.id_token ?? tokens.access_token);
++      session.refreshToken = tokens.refresh_token;
++      session.homeTenantId = typeof claims.tid === 'string' ? claims.tid : undefined;
++      session.username =
++        typeof claims.preferred_username === 'string'
++          ? claims.preferred_username
++          : typeof claims.name === 'string'
++          ? claims.name
++          : undefined;
++      session.tokens.set(`|${scope}`, Promise.resolve(token));
++      session.pending = false;
++      return;
++    }
++  };
++
++  for (const channel of [
++    AZURE_OAUTH_START,
++    AZURE_OAUTH_STATUS,
++    AZURE_OAUTH_REQUEST,
++    AZURE_OAUTH_REQUEST_CANCEL,
++    AZURE_OAUTH_CANCEL,
++    AZURE_OAUTH_LOGOUT,
++  ]) {
++    ipcMain.removeHandler(channel);
++  }
++
++  ipcMain.handle(AZURE_OAUTH_START, async (event, payload: unknown): Promise<AzureOAuthResult> => {
++    const request = (typeof payload === 'object' && payload !== null ? payload : {}) as {
++      capability?: unknown;
++      sessionId?: unknown;
++      cloud?: unknown;
++      scope?: unknown;
++    };
++    if (!isAuthorized(event, request.capability))
++      return failureResult(new OAuthFailure(UNAUTHORIZED));
++    if (!validSessionId(request.sessionId)) {
++      return failureResult(new OAuthFailure('Invalid Azure authentication session'));
++    }
++    if (!config) return failureResult(new OAuthFailure(NOT_AVAILABLE));
++    const cloud = cloudFor(request.cloud);
++    if (!cloud || !scopeAllowed(cloud, request.scope)) {
++      return failureResult(new OAuthFailure('Unsupported Azure cloud or token scope'));
++    }
++    clearSession(request.capability);
++    const generation = generations.get(request.capability)!;
++    const session: Session = {
++      id: request.sessionId,
++      generation,
++      cloud,
++      pending: true,
++      controller: new AbortController(),
++      tokens: new Map(),
++      refreshTail: Promise.resolve(),
++    };
++    sessions.set(request.capability, session);
++    try {
++      const { response, body } = await postForm(
++        `${cloud.authority}/organizations/oauth2/v2.0/devicecode`,
++        {
++          client_id: config.clientId,
++          scope: `${request.scope} openid profile offline_access`,
++        },
++        session.controller.signal,
++        REQUEST_TIMEOUT_MS,
++        fetchAzure
++      );
++      if (!response.ok) throw parseOAuthFailure(body);
++      const device = (body ?? {}) as {
++        device_code?: unknown;
++        user_code?: unknown;
++        verification_uri?: unknown;
++        message?: unknown;
++        expires_in?: unknown;
++        interval?: unknown;
++      };
++      const expiresIn = Number(device.expires_in);
++      const interval = device.interval === undefined ? 5 : Number(device.interval);
++      if (
++        typeof device.device_code !== 'string' ||
++        !device.device_code ||
++        typeof device.user_code !== 'string' ||
++        !device.user_code ||
++        typeof device.verification_uri !== 'string' ||
++        !/^https:\/\//i.test(device.verification_uri) ||
++        !Number.isFinite(expiresIn) ||
++        expiresIn <= 0 ||
++        !Number.isFinite(interval) ||
++        interval <= 0
++      ) {
++        throw new OAuthFailure('Invalid Azure authentication response');
++      }
++      if (!current(request.capability, generation)) throw new OAuthFailure(CANCELLED);
++      const message =
++        typeof device.message === 'string'
++          ? device.message
++          : `Open ${device.verification_uri} and enter code ${device.user_code}.`;
++      const confirmation = await dialog.showMessageBox(mainWindow, {
++        type: 'info',
++        title: 'Sign in to Azure',
++        message: `Enter code ${device.user_code}`,
++        detail: `${message}\n\nThe code is supplied by Azure; verify that the browser page is the Microsoft sign-in site.`,
++        buttons: ['Open sign-in page', 'Cancel'],
++        defaultId: 0,
++        cancelId: 1,
++        noLink: true,
++      });
++      if (confirmation.response !== 0 || !current(request.capability, generation)) {
++        throw new OAuthFailure(CANCELLED);
++      }
++      await shell.openExternal(device.verification_uri);
++      if (!current(request.capability, generation)) throw new OAuthFailure(CANCELLED);
++      void poll(
++        request.capability,
++        session,
++        device.device_code,
++        interval,
++        expiresIn,
++        request.scope
++      ).catch(error => {
++        if (!current(request.capability as string, generation)) return;
++        session.pending = false;
++        session.error =
++          error instanceof OAuthFailure
++            ? error
++            : new OAuthFailure(
++                error instanceof Error ? error.message : 'Azure authentication failed'
++              );
++      });
++      return {
++        success: true,
++        pending: true,
++        prompt: {
++          userCode: device.user_code,
++          verificationUri: device.verification_uri,
++          message,
++        },
++      };
++    } catch (error) {
++      if (current(request.capability, generation)) clearSession(request.capability);
++      return failureResult(error);
++    }
++  });
++
++  ipcMain.handle(AZURE_OAUTH_STATUS, (event, payload: unknown): AzureOAuthResult => {
++    const request = (typeof payload === 'object' && payload !== null ? payload : {}) as {
++      capability?: unknown;
++      sessionId?: unknown;
++    };
++    if (!isAuthorized(event, request.capability))
++      return failureResult(new OAuthFailure(UNAUTHORIZED));
++    const session = sessions.get(request.capability);
++    if (!validSessionId(request.sessionId) || session?.id !== request.sessionId) {
++      return failureResult(new OAuthFailure('Azure login is required'));
++    }
++    if (session.error) return failureResult(session.error);
++    if (session.pending) return { success: true, pending: true };
++    return {
++      success: true,
++      pending: false,
++      account: { username: session.username, tenantId: session.homeTenantId },
++    };
++  });
++
++  ipcMain.handle(
++    AZURE_OAUTH_REQUEST,
++    async (event, payload: unknown): Promise<AzureOAuthResult> => {
++      const request = (typeof payload === 'object' && payload !== null ? payload : {}) as {
++        capability?: unknown;
++        sessionId?: unknown;
++        requestId?: unknown;
++        scope?: unknown;
++        tenantId?: unknown;
++        url?: unknown;
++        method?: unknown;
++        bodyText?: unknown;
++        contentType?: unknown;
++        ifMatch?: unknown;
++        timeoutMs?: unknown;
++      };
++      if (!isAuthorized(event, request.capability))
++        return failureResult(new OAuthFailure(UNAUTHORIZED));
++      const session = sessions.get(request.capability);
++      if (!validSessionId(request.sessionId) || session?.id !== request.sessionId) {
++        return failureResult(new OAuthFailure('Azure login is required'));
++      }
++      if (session.error) return failureResult(session.error);
++      if (session.pending || !session.refreshToken)
++        return failureResult(new OAuthFailure('Azure login is required'));
++      const requestId = request.requestId;
++      if (requestId !== undefined && !validRequestId(requestId)) {
++        return failureResult(new OAuthFailure('Invalid Azure request identifier'));
++      }
++      if (
++        !scopeAllowed(session.cloud, request.scope) ||
++        (request.tenantId !== undefined &&
++          (typeof request.tenantId !== 'string' || !TENANT_PATTERN.test(request.tenantId)))
++      ) {
++        return failureResult(new OAuthFailure('Invalid Azure request authentication'));
++      }
++      let url: URL;
++      try {
++        url = new URL(String(request.url));
++      } catch {
++        return failureResult(new OAuthFailure('Invalid Azure request URL'));
++      }
++      const method = typeof request.method === 'string' ? request.method.toUpperCase() : 'GET';
++      if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
++        return failureResult(new OAuthFailure('Invalid Azure request method'));
++      }
++      if (!allowedRequestDestination(session.cloud, request.scope as string, url, method)) {
++        return failureResult(new OAuthFailure('Azure request destination is not allowed'));
++      }
++      if (
++        request.bodyText !== undefined &&
++        (typeof request.bodyText !== 'string' ||
++          (request.contentType !== undefined &&
++            !['application/json', 'application/x-www-form-urlencoded'].includes(
++              request.contentType as string
++            )))
++      ) {
++        return failureResult(new OAuthFailure('Invalid Azure request body'));
++      }
++      const bodyText = request.bodyText as string | undefined;
++      if (bodyText && Buffer.byteLength(bodyText) > MAX_REQUEST_BODY_BYTES) {
++        return failureResult(new OAuthFailure('Azure request body is too large'));
++      }
++      if (
++        request.ifMatch !== undefined &&
++        (typeof request.ifMatch !== 'string' || /[\r\n]/.test(request.ifMatch))
++      ) {
++        return failureResult(new OAuthFailure('Invalid Azure request ETag'));
++      }
++      const timeoutMs =
++        typeof request.timeoutMs === 'number' &&
++        Number.isFinite(request.timeoutMs) &&
++        request.timeoutMs > 0
++          ? Math.min(request.timeoutMs, 120_000)
++          : REQUEST_TIMEOUT_MS;
++      const tenantId = request.tenantId as string | undefined;
++      let rejectedToken: string | undefined;
++      const controller = new AbortController();
++      const abortRequest = () => controller.abort(session.controller.signal.reason);
++      session.controller.signal.addEventListener('abort', abortRequest, { once: true });
++      const timer = setTimeout(
++        () => controller.abort(new OAuthFailure('Azure request timed out')),
++        timeoutMs
++      );
++      if (typeof requestId === 'string') {
++        activeRequests.set(requestId, { capability: request.capability, session, controller });
++      }
++      try {
++        for (let attempt = 0; attempt < 2; attempt++) {
++          const token = await abortable(
++            loadSessionToken(
++              request.capability,
++              session,
++              request.scope as string,
++              tenantId,
++              rejectedToken
++            ),
++            controller.signal
++          );
++          if (controller.signal.aborted || !current(request.capability, session.generation)) {
++            return failureResult(new OAuthFailure(CANCELLED));
++          }
++          const response = await fetchAzure(url, {
++            method,
++            headers: {
++              Authorization: `Bearer ${token.token}`,
++              'x-ms-useragent': 'HEADLAMP-DESKTOP',
++              ...(request.ifMatch !== undefined && { 'If-Match': request.ifMatch as string }),
++              ...(bodyText !== undefined && {
++                'Content-Type': request.contentType as string,
++              }),
++            },
++            body: bodyText,
++            credentials: 'omit',
++            redirect: 'error',
++            signal: controller.signal,
++          });
++          if (!isLive(request.capability) || sessions.get(request.capability) !== session) {
++            return failureResult(new OAuthFailure(CANCELLED));
++          }
++          if (response.status === 401 && attempt === 0) {
++            await response.body?.cancel().catch(() => undefined);
++            rejectedToken = token.token;
++            continue;
++          }
++          const returnedHeaders: Record<string, string> = {};
++          for (const name of [
++            'content-type',
++            'etag',
++            'location',
++            'azure-asyncoperation',
++            'retry-after',
++            'request-id',
++            'x-ms-request-id',
++            'x-ms-correlation-request-id',
++          ]) {
++            const value = response.headers.get(name);
++            if (value) returnedHeaders[name] = value;
++          }
++          const responseBodyText =
++            method === 'HEAD' ? '' : await abortable(response.text(), controller.signal);
++          if (!isLive(request.capability) || sessions.get(request.capability) !== session) {
++            return failureResult(new OAuthFailure(CANCELLED));
++          }
++          return {
++            success: true,
++            response: {
++              status: response.status,
++              headers: returnedHeaders,
++              bodyText: responseBodyText,
++            },
++          };
++        }
++        return failureResult(new OAuthFailure('Azure request failed'));
++      } catch (error) {
++        if (controller.signal.aborted) {
++          return failureResult(
++            controller.signal.reason instanceof OAuthFailure
++              ? controller.signal.reason
++              : new OAuthFailure(CANCELLED)
++          );
++        }
++        if (session.controller.signal.aborted) return failureResult(new OAuthFailure(CANCELLED));
++        return failureResult(error, !(error instanceof OAuthFailure));
++      } finally {
++        clearTimeout(timer);
++        session.controller.signal.removeEventListener('abort', abortRequest);
++        if (
++          typeof requestId === 'string' &&
++          activeRequests.get(requestId)?.controller === controller
++        ) {
++          activeRequests.delete(requestId);
++        }
++      }
++    }
++  );
++
++  ipcMain.handle(AZURE_OAUTH_REQUEST_CANCEL, (event, payload: unknown): AzureOAuthResult => {
++    const request = (typeof payload === 'object' && payload !== null ? payload : {}) as {
++      capability?: unknown;
++      sessionId?: unknown;
++      requestId?: unknown;
++    };
++    if (!isAuthorized(event, request.capability))
++      return failureResult(new OAuthFailure(UNAUTHORIZED));
++    const session = sessions.get(request.capability);
++    if (
++      !validSessionId(request.sessionId) ||
++      session?.id !== request.sessionId ||
++      !validRequestId(request.requestId)
++    ) {
++      return failureResult(new OAuthFailure('Azure request is not active'));
++    }
++    const active = activeRequests.get(request.requestId);
++    if (active?.capability === request.capability && active.session === session) {
++      active.controller.abort(new OAuthFailure(CANCELLED));
++    }
++    return { success: true };
++  });
++
++  const clear = (event: IpcMainInvokeEvent, payload: unknown): AzureOAuthResult => {
++    const request = (typeof payload === 'object' && payload !== null ? payload : {}) as {
++      capability?: unknown;
++      sessionId?: unknown;
++    };
++    if (!isAuthorized(event, request.capability))
++      return failureResult(new OAuthFailure(UNAUTHORIZED));
++    const session = sessions.get(request.capability);
++    if (!validSessionId(request.sessionId) || session?.id !== request.sessionId) {
++      return failureResult(new OAuthFailure('Azure login is required'));
++    }
++    clearSession(request.capability);
++    return { success: true };
++  };
++  ipcMain.handle(AZURE_OAUTH_CANCEL, clear);
++  ipcMain.handle(AZURE_OAUTH_LOGOUT, clear);
++
++  const onNavigation = (
++    _event: unknown,
++    _url: string,
++    isInPlace: boolean,
++    isMainFrame: boolean
++  ) => {
++    if (isMainFrame && !isInPlace) {
++      for (const capability of sessions.keys()) clearSession(capability);
++    }
++  };
++  mainWindow.webContents.on('did-start-navigation', onNavigation);
++
++  const cleanup = () => {
++    if (disposed) return;
++    disposed = true;
++    for (const capability of sessions.keys()) clearSession(capability);
++    mainWindow.webContents.removeListener('did-start-navigation', onNavigation);
++    if (activeCleanup === cleanup) {
++      for (const channel of [
++        AZURE_OAUTH_START,
++        AZURE_OAUTH_STATUS,
++        AZURE_OAUTH_REQUEST,
++        AZURE_OAUTH_REQUEST_CANCEL,
++        AZURE_OAUTH_CANCEL,
++        AZURE_OAUTH_LOGOUT,
++      ]) {
++        ipcMain.removeHandler(channel);
++      }
++      activeCleanup = null;
++    }
++  };
++  activeCleanup = cleanup;
++  return cleanup;
++}
++
++export function cleanupAzureOAuth(): void {
++  activeCleanup?.();
++}
 diff --git a/source/app/electron/build-manifest.test.ts b/source/app/electron/build-manifest.test.ts
-index 4686bf52f09507fb4f1f5a2a7d462315fc989e46..78bb320a685c073d30f1b9739157bcab37df71fa 100644
+index 4686bf52f09507fb4f1f5a2a7d462315fc989e46..6fdd3c1667e4c2437a72e307de9533cfcf975802 100644
 --- a/source/app/electron/build-manifest.test.ts
 +++ b/source/app/electron/build-manifest.test.ts
 @@ -588,6 +588,21 @@ describe('platform metadata', () => {
@@ -150,11 +2310,163 @@ index 4686bf52f09507fb4f1f5a2a7d462315fc989e46..78bb320a685c073d30f1b9739157bcab
    it('declares product company metadata in the build manifest schema', () => {
      const schema = JSON.parse(
        fs.readFileSync(path.join(appPath, 'app-build-manifest.schema.json'), 'utf8')
+@@ -1108,6 +1153,38 @@ describe('build manifest selection', () => {
+     }
+   });
+ 
++  it('validates the optional Azure OAuth client configuration', () => {
++    const schema = JSON.parse(
++      fs.readFileSync(path.join(appPath, 'app-build-manifest.schema.json'), 'utf8')
++    );
++    const validate = addFormats(new Ajv()).compile(schema);
++    const valid = {
++      clientId: 'azure-public-client',
++      clouds: [
++        {
++          name: 'AzureCloud',
++          authority: 'https://login.microsoftonline.com',
++          scopes: ['https://management.azure.com/.default'],
++        },
++      ],
++    };
++    for (const [azureOAuth, isValid] of [
++      [undefined, true],
++      [valid, true],
++      [null, false],
++      [{ ...valid, clientId: '' }, false],
++      [{ ...valid, clouds: [] }, false],
++      [{ ...valid, clouds: [{ ...valid.clouds[0], authority: 'http://login.example' }] }, false],
++      [{ ...valid, clouds: [{ ...valid.clouds[0], scopes: ['offline_access'] }] }, false],
++      [{ ...valid, extra: true }, false],
++    ] as const) {
++      const manifest = azureOAuth === undefined ? {} : { azureOAuth };
++      expect(validate(manifest)).toBe(isValid);
++      if (isValid) expect(() => validateBuildManifest(manifest)).not.toThrow();
++      else expect(() => validateBuildManifest(manifest)).toThrow('azureOAuth');
++    }
++  });
++
+   it('loads an optional GitHub OAuth grant for exact plugin identities', () => {
+     const schema = JSON.parse(
+       fs.readFileSync(path.join(appPath, 'app-build-manifest.schema.json'), 'utf8')
+@@ -1156,6 +1233,52 @@ describe('build manifest selection', () => {
+     );
+   });
+ 
++  it('loads named private capabilities for exact plugin identities', () => {
++    const schema = JSON.parse(
++      fs.readFileSync(path.join(appPath, 'app-build-manifest.schema.json'), 'utf8')
++    );
++    const validate = addFormats(new Ajv()).compile(schema);
++    const policy = (pluginLocation: string, privateCapabilities?: unknown) => ({
++      runCommands: [
++        {
++          environment: 'production',
++          pluginLocation,
++          plugins: [{ bundleName: 'example-plugin', packageName: '@example/plugin' }],
++          commands: [{ tool: 'examplectl', args: ['list'] }],
++          ...(privateCapabilities !== undefined && { privateCapabilities }),
++        },
++      ],
++    });
++
++    expect(validate(policy('shipped', ['azureOAuth']))).toBe(true);
++    expect(
++      productPluginCommandPolicies(
++        validateBuildManifest(policy('shipped', ['azureOAuth'])),
++        'production'
++      )
++    ).toEqual([expect.objectContaining({ privateCapabilities: ['azureOAuth'] })]);
++    expect(validate(policy('shipped', 'yes'))).toBe(false);
++    expect(() => validateBuildManifest(policy('shipped', 'yes'))).toThrow(
++      'runCommands[0].privateCapabilities'
++    );
++    expect(validate(policy('shipped', ['githubOAuth']))).toBe(false);
++    expect(() => validateBuildManifest(policy('shipped', ['githubOAuth']))).toThrow(
++      'runCommands[0].privateCapabilities'
++    );
++    const userPolicy = {
++      runCommands: [
++        {
++          ...policy('user', ['azureOAuth']).runCommands[0],
++          environment: 'development',
++        },
++      ],
++    };
++    expect(validate(userPolicy)).toBe(false);
++    expect(() => validateBuildManifest(userPolicy)).toThrow(
++      'cannot grant private capabilities to user plugins'
++    );
++  });
++
+   it('loads with the native TypeScript type-stripping runtime', () => {
+     const moduleUrl = pathToFileURL(path.join(appPath, 'scripts/build-manifest.ts')).href;
+ 
 diff --git a/source/app/electron/main.ts b/source/app/electron/main.ts
-index 60cbaf83479595124472449506b66c7bcffa47c9..f0b851bd6864193b9a651b1aec7e53f98312682d 100644
+index 60cbaf83479595124472449506b66c7bcffa47c9..cdae7b7e325fbf64cb40ac1d90804432e0c1cb1a 100644
 --- a/source/app/electron/main.ts
 +++ b/source/app/electron/main.ts
-@@ -1503,6 +1503,7 @@ function startElectron() {
+@@ -30,7 +30,17 @@ import {
+ } from '@headlamp-k8s/pluginctl/plugin-management';
+ import { ChildProcessWithoutNullStreams, execFileSync, spawn } from 'child_process';
+ import dotenv from 'dotenv';
+-import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItem, screen, shell } from 'electron';
++import {
++  app,
++  BrowserWindow,
++  dialog,
++  ipcMain,
++  Menu,
++  MenuItem,
++  screen,
++  session,
++  shell,
++} from 'electron';
+ import { IpcMainEvent, MenuItemConstructorOptions } from 'electron/main';
+ import * as fsPromises from 'fs/promises';
+ import * as net from 'net';
+@@ -46,6 +56,7 @@ import {
+   resolveBuildManifestPath,
+ } from '../scripts/build-manifest';
+ import { readMacOSAppId } from '../scripts/product-metadata';
++import { cleanupAzureOAuth, setupAzureOAuth } from './azureOAuth';
+ import {
+   observeInternalBackendReady,
+   resolveBackendToken,
+@@ -1358,6 +1369,24 @@ function startElectron() {
+       authorizeGitHubOAuth: privatePluginCapabilities?.authorizeGitHubOAuth,
+       isGitHubOAuthCapabilityLive: privatePluginCapabilities?.isGitHubOAuthCapabilityLive,
+     });
++    const azureOAuthSession = session.fromPartition('aks-desktop-azure-oauth', {
++      cache: false,
++    });
++    setupAzureOAuth({
++      mainWindow,
++      trustedStartUrl: startUrl,
++      config: appBuildManifest.azureOAuth,
++      fetchAzure: (input, init) =>
++        azureOAuthSession.fetch(input instanceof URL ? input.toString() : input, {
++          ...init,
++          credentials: 'omit',
++        }),
++      authorizeAzureOAuth: (event, capability) =>
++        privatePluginCapabilities?.authorizePrivateCapability(event, capability, 'azureOAuth') ??
++        false,
++      isAzureOAuthCapabilityLive: capability =>
++        privatePluginCapabilities?.isPrivateCapabilityLive(capability, 'azureOAuth') ?? false,
++    });
+     protocolHandler.attachToWebContents(mainWindow.webContents);
+ 
+     applyZoom();
+@@ -1440,6 +1469,7 @@ function startElectron() {
+ 
+     mainWindow.on('closed', () => {
+       cleanupGitHubOAuth();
++      cleanupAzureOAuth();
+       mainWindow = null;
+     });
+ 
+@@ -1503,6 +1533,7 @@ function startElectron() {
          checkForUpdates: shouldCheckForUpdates,
          appVersion,
          protocolScheme,
@@ -162,6 +2474,14 @@ index 60cbaf83479595124472449506b66c7bcffa47c9..f0b851bd6864193b9a651b1aec7e53f9
        });
      });
  
+@@ -1740,6 +1771,7 @@ function startElectron() {
+       // Persist any zoom change still waiting on the debounced save.
+       flushZoomFactorSave();
+       cleanupGitHubOAuth();
++      cleanupAzureOAuth();
+       cleanupHeadlampTray();
+       hasTray = false;
+       i18n.off('languageChanged');
 diff --git a/source/app/electron/package.test.ts b/source/app/electron/package.test.ts
 index 8a083679544572f56541a4a4dbc465b6e8cec81f..7fa77aaf3c731574fa42a760add893b98eaf5932 100644
 --- a/source/app/electron/package.test.ts
@@ -175,7 +2495,7 @@ index 8a083679544572f56541a4a4dbc465b6e8cec81f..7fa77aaf3c731574fa42a760add893b9
  
    it('has the Electron binary installed by its explicit install command', () => {
 diff --git a/source/app/electron/preload.test.ts b/source/app/electron/preload.test.ts
-index 4d9acd668ee484eb54c8462dc10965fbfe64a161..1676cb5617513353b8dba90441c5531dfffa7d5a 100644
+index 4d9acd668ee484eb54c8462dc10965fbfe64a161..fa37f365a37942662ac1a65ecf199c537e3c99cc 100644
 --- a/source/app/electron/preload.test.ts
 +++ b/source/app/electron/preload.test.ts
 @@ -59,6 +59,11 @@ describe('desktop preload API', () => {
@@ -190,11 +2510,85 @@ index 4d9acd668ee484eb54c8462dc10965fbfe64a161..1676cb5617513353b8dba90441c5531d
    it('registers an AKS cluster through a dedicated IPC request', async () => {
      electronMocks.invoke.mockResolvedValue({ success: true, message: 'registered' });
  
+@@ -156,6 +161,37 @@ describe('desktop preload API', () => {
+     expect(electronMocks.on).not.toHaveBeenCalled();
+   });
+ 
++  it('exposes only capability-bound Azure OAuth requests', async () => {
++    electronMocks.invoke.mockResolvedValue({ success: true });
++    const capability = 'a'.repeat(64);
++    const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
++
++    await desktopApi.azureOAuth.start(capability, sessionId, 'AzureCloud', 'https://arm/.default');
++    await desktopApi.azureOAuth.status(capability, sessionId);
++    const request = {
++      scope: 'https://graph/.default',
++      tenantId: 'tenant',
++      url: 'https://graph.microsoft.com/v1.0/users',
++      method: 'GET',
++    };
++    await desktopApi.azureOAuth.request(capability, sessionId, request);
++    await desktopApi.azureOAuth.cancelRequest(capability, sessionId, 'request-id');
++    await desktopApi.azureOAuth.cancel(capability, sessionId);
++    await desktopApi.azureOAuth.logout(capability, sessionId);
++
++    expect(electronMocks.invoke.mock.calls).toEqual([
++      [
++        'azure-oauth-start',
++        { capability, sessionId, cloud: 'AzureCloud', scope: 'https://arm/.default' },
++      ],
++      ['azure-oauth-status', { capability, sessionId }],
++      ['azure-oauth-request', { capability, sessionId, ...request }],
++      ['azure-oauth-request-cancel', { capability, sessionId, requestId: 'request-id' }],
++      ['azure-oauth-cancel', { capability, sessionId }],
++      ['azure-oauth-logout', { capability, sessionId }],
++    ]);
++  });
++
+   it('falls back to removing the provided listener', () => {
+     const listener = vi.fn();
+     desktopApi.receive('locale', listener);
 diff --git a/source/app/electron/preload.ts b/source/app/electron/preload.ts
-index 623d9a70e4b4d476f7a3b58a02d05011c6c09325..003ae8a9be42fa0aee1a0d36625cc710c923621b 100644
+index 623d9a70e4b4d476f7a3b58a02d05011c6c09325..37b61fc62b402f2319777e8a594503e4f26d4ac3 100644
 --- a/source/app/electron/preload.ts
 +++ b/source/app/electron/preload.ts
-@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld('desktopApi', {
+@@ -22,6 +22,12 @@ import type { ClusterProxyTarget, StartProxyResult } from './proxies';
+ // not import that main-process module.
+ const GITHUB_OAUTH_START = 'github-oauth-start';
+ const GITHUB_OAUTH_REFRESH = 'github-oauth-refresh';
++const AZURE_OAUTH_START = 'azure-oauth-start';
++const AZURE_OAUTH_STATUS = 'azure-oauth-status';
++const AZURE_OAUTH_REQUEST = 'azure-oauth-request';
++const AZURE_OAUTH_REQUEST_CANCEL = 'azure-oauth-request-cancel';
++const AZURE_OAUTH_CANCEL = 'azure-oauth-cancel';
++const AZURE_OAUTH_LOGOUT = 'azure-oauth-logout';
+ 
+ /** GitHub OAuth result delivered by the main process. */
+ interface GitHubOAuthResult {
+@@ -32,6 +38,22 @@ interface GitHubOAuthResult {
+   error?: string;
+ }
+ 
++/** Azure OAuth result delivered only to an authorized plugin capability. */
++interface AzureOAuthResult {
++  success: boolean;
++  error?: string;
++  code?: string;
++  sessionExpired?: boolean;
++  pending?: boolean;
++  account?: { username?: string; tenantId?: string };
++  prompt?: { userCode: string; verificationUri: string; message: string };
++  response?: {
++    status: number;
++    headers: Record<string, string>;
++    bodyText: string;
++  };
++}
++
+ // Keeps the mapping between a caller-provided listener and the wrapped one we
+ // actually register with ipcRenderer, so removeListener can still unsubscribe
+ // the listener when callers pass the original function reference.
+@@ -56,6 +78,8 @@ contextBridge.exposeInMainWorld('desktopApi', {
      capabilitySecret: string
    ): Promise<StartProxyResult> =>
      ipcRenderer.invoke('start-cluster-proxy', { ...target, capabilitySecret }),
@@ -203,8 +2597,62 @@ index 623d9a70e4b4d476f7a3b58a02d05011c6c09325..003ae8a9be42fa0aee1a0d36625cc710
    send: (channel: string, data: unknown) => {
      // allowed channels
      const validChannels = [
+@@ -64,6 +88,7 @@ contextBridge.exposeInMainWorld('desktopApi', {
+       'appConfig',
+       'pluginsLoaded',
+       'run-command',
++      'cancel-command',
+       'plugin-manager',
+       'request-backend-token',
+       'request-plugin-permission-secrets',
+@@ -231,6 +256,45 @@ contextBridge.exposeInMainWorld('desktopApi', {
+       ipcRenderer.invoke(GITHUB_OAUTH_REFRESH, { capability, refreshToken }),
+   },
+ 
++  /** Capability-bound Azure device-code authentication in Electron's main process. */
++  azureOAuth: {
++    start: (
++      capability: string,
++      sessionId: string,
++      cloud: string,
++      scope: string
++    ): Promise<AzureOAuthResult> =>
++      ipcRenderer.invoke(AZURE_OAUTH_START, { capability, sessionId, cloud, scope }),
++    status: (capability: string, sessionId: string): Promise<AzureOAuthResult> =>
++      ipcRenderer.invoke(AZURE_OAUTH_STATUS, { capability, sessionId }),
++    request: (
++      capability: string,
++      sessionId: string,
++      request: {
++        scope: string;
++        requestId?: string;
++        tenantId?: string;
++        url: string;
++        method: string;
++        bodyText?: string;
++        contentType?: string;
++        ifMatch?: string;
++        timeoutMs?: number;
++      }
++    ): Promise<AzureOAuthResult> =>
++      ipcRenderer.invoke(AZURE_OAUTH_REQUEST, { capability, sessionId, ...request }),
++    cancelRequest: (
++      capability: string,
++      sessionId: string,
++      requestId: string
++    ): Promise<AzureOAuthResult> =>
++      ipcRenderer.invoke(AZURE_OAUTH_REQUEST_CANCEL, { capability, sessionId, requestId }),
++    cancel: (capability: string, sessionId: string): Promise<AzureOAuthResult> =>
++      ipcRenderer.invoke(AZURE_OAUTH_CANCEL, { capability, sessionId }),
++    logout: (capability: string, sessionId: string): Promise<AzureOAuthResult> =>
++      ipcRenderer.invoke(AZURE_OAUTH_LOGOUT, { capability, sessionId }),
++  },
++
+   /** @returns Legal documents declared by the packaged application manifest. */
+   getLegalDocuments: (): Promise<LegalDocumentSummary[]> =>
+     ipcRenderer.invoke('get-legal-documents'),
 diff --git a/source/app/electron/runCmd.test.ts b/source/app/electron/runCmd.test.ts
-index 372d30de452dceef226e6ff3bb404c69cd64d78d..f6ae766a4b1828f3558b481512e4c5c264962feb 100644
+index 372d30de452dceef226e6ff3bb404c69cd64d78d..baee278faa9b92e2a7c19d66b9546572fffc9b30 100644
 --- a/source/app/electron/runCmd.test.ts
 +++ b/source/app/electron/runCmd.test.ts
 @@ -1133,6 +1133,69 @@ describe('handleRunCommand', () => {
@@ -277,11 +2725,380 @@ index 372d30de452dceef226e6ff3bb404c69cd64d78d..f6ae766a4b1828f3558b481512e4c5c2
    it.each([
      ['missing window', { id: 'test-id' }, null, { 'runCmd-gh': 99 }, -1],
      [
+@@ -2698,6 +2761,161 @@ describe('setupRunCmdHandlers', () => {
+     );
+   });
+ 
++  it('cancels only a command owned by the trusted renderer', async () => {
++    const ipcHandlers = new Map<string, (...args: any[]) => void>();
++    const send = vi.fn();
++    const mainFrame = { url: 'https://headlamp.test/' };
++    const webContents = { id: 7, mainFrame, on: vi.fn(), send };
++    const mainWindow = { webContents, on: vi.fn() } as any;
++    const ipcMain = {
++      on: vi.fn((channel: string, handler: (...args: any[]) => void) => {
++        ipcHandlers.set(channel, handler);
++      }),
++      off: vi.fn(),
++      handle: vi.fn(),
++      removeAllListeners: vi.fn(),
++      removeHandler: vi.fn(),
++    } as any;
++    const child = Object.assign(new EventEmitter(), {
++      stdout: new EventEmitter(),
++      stderr: new EventEmitter(),
++      kill: vi.fn(),
++    });
++    spawnMock.mockReturnValue(child);
++    getShellEnvironmentMock.mockResolvedValue(shellEnvironment);
++    vi.mocked(loadSettings).mockReturnValue({ confirmedCommands: { 'gh auth': true } } as any);
++
++    setupRunCmdHandlers(mainWindow, ipcMain, [], 'https://headlamp.test/');
++    const trustedEvent = { sender: webContents, senderFrame: mainFrame } as any;
++    const cancelToken = 'c'.repeat(32);
++    ipcHandlers.get('request-plugin-permission-secrets')!(trustedEvent);
++    const secrets = send.mock.calls[0][1];
++    await ipcHandlers.get('run-command')!(trustedEvent, {
++      id: 'cancel-me',
++      cancelToken,
++      command: 'gh',
++      args: ['auth', 'token'],
++      options: {},
++      permissionSecrets: { 'runCmd-gh': secrets['runCmd-gh'] },
++    });
++
++    ipcHandlers.get('cancel-command')!({ sender: { id: 8 }, senderFrame: mainFrame } as any, {
++      id: 'cancel-me',
++      cancelToken,
++    });
++    expect(child.kill).not.toHaveBeenCalled();
++    ipcHandlers.get('cancel-command')!(trustedEvent, {
++      id: 'cancel-me',
++      cancelToken: 'f'.repeat(32),
++    });
++    expect(child.kill).not.toHaveBeenCalled();
++    ipcHandlers.get('cancel-command')!(trustedEvent, { id: 'cancel-me', cancelToken });
++    expect(child.kill).toHaveBeenCalledOnce();
++    child.emit('close', 0);
++  });
++
++  it('remembers cancellation while command preparation is pending', async () => {
++    spawnMock.mockClear();
++    const ipcHandlers = new Map<string, (...args: any[]) => void>();
++    const send = vi.fn();
++    const mainFrame = { url: 'https://headlamp.test/' };
++    const webContents = { id: 7, mainFrame, on: vi.fn(), send };
++    const mainWindow = { webContents, on: vi.fn() } as any;
++    const ipcMain = {
++      on: vi.fn((channel: string, handler: (...args: any[]) => void) => {
++        ipcHandlers.set(channel, handler);
++      }),
++      off: vi.fn(),
++      handle: vi.fn(),
++      removeHandler: vi.fn(),
++    } as any;
++    let releaseEnvironment!: (environment: typeof shellEnvironment) => void;
++    getShellEnvironmentMock.mockReturnValue(
++      new Promise(resolve => {
++        releaseEnvironment = resolve;
++      })
++    );
++    vi.mocked(loadSettings).mockReturnValue({ confirmedCommands: { 'gh auth': true } } as any);
++    setupRunCmdHandlers(mainWindow, ipcMain, [], 'https://headlamp.test/');
++    const trustedEvent = { sender: webContents, senderFrame: mainFrame } as any;
++    const cancelToken = 'd'.repeat(32);
++    ipcHandlers.get('request-plugin-permission-secrets')!(trustedEvent);
++    const secrets = send.mock.calls[0][1];
++    const running = ipcHandlers.get('run-command')!(trustedEvent, {
++      id: 'cancel-before-spawn',
++      cancelToken,
++      command: 'gh',
++      args: ['auth', 'token'],
++      options: {},
++      permissionSecrets: { 'runCmd-gh': secrets['runCmd-gh'] },
++    });
++    await vi.waitFor(() => expect(releaseEnvironment).toBeTypeOf('function'));
++
++    ipcHandlers.get('cancel-command')!(trustedEvent, {
++      id: 'cancel-before-spawn',
++      cancelToken: 'f'.repeat(32),
++    });
++    ipcHandlers.get('cancel-command')!(trustedEvent, {
++      id: 'cancel-before-spawn',
++      cancelToken,
++    });
++    releaseEnvironment(shellEnvironment);
++    await running;
++
++    expect(spawnMock).not.toHaveBeenCalled();
++    expect(send).toHaveBeenCalledWith('command-exit', 'cancel-before-spawn', -4);
++  });
++
++  it('does not retain cancellation state after a synchronous spawn failure', async () => {
++    spawnMock.mockClear();
++    const ipcHandlers = new Map<string, (...args: any[]) => void>();
++    const send = vi.fn();
++    const mainFrame = { url: 'https://headlamp.test/' };
++    const webContents = { id: 7, mainFrame, on: vi.fn(), send };
++    const mainWindow = { webContents, on: vi.fn() } as any;
++    const ipcMain = {
++      on: vi.fn((channel: string, handler: (...args: any[]) => void) => {
++        ipcHandlers.set(channel, handler);
++      }),
++      off: vi.fn(),
++      handle: vi.fn(),
++      removeAllListeners: vi.fn(),
++      removeHandler: vi.fn(),
++    } as any;
++    getShellEnvironmentMock.mockResolvedValue(shellEnvironment);
++    vi.mocked(loadSettings).mockReturnValue({ confirmedCommands: { 'gh auth': true } } as any);
++    setupRunCmdHandlers(mainWindow, ipcMain, [], 'https://headlamp.test/');
++    const trustedEvent = { sender: webContents, senderFrame: mainFrame } as any;
++    ipcHandlers.get('request-plugin-permission-secrets')!(trustedEvent);
++    const secrets = send.mock.calls[0][1];
++    const request = {
++      id: 'retry-after-spawn-failure',
++      cancelToken: 'e'.repeat(32),
++      command: 'gh',
++      args: ['auth', 'token'],
++      options: {},
++      permissionSecrets: { 'runCmd-gh': secrets['runCmd-gh'] },
++    };
++    spawnMock.mockImplementationOnce(() => {
++      throw new Error('spawn failed');
++    });
++    await ipcHandlers.get('run-command')!(trustedEvent, request);
++    ipcHandlers.get('cancel-command')!(trustedEvent, {
++      id: request.id,
++      cancelToken: request.cancelToken,
++    });
++
++    const child = Object.assign(new EventEmitter(), {
++      stdout: new EventEmitter(),
++      stderr: new EventEmitter(),
++      kill: vi.fn(),
++    });
++    spawnMock.mockReturnValueOnce(child);
++    await ipcHandlers.get('run-command')!(trustedEvent, request);
++    expect(spawnMock).toHaveBeenCalledTimes(2);
++    child.emit('close', 0);
++  });
++
+   it('sends permission secrets once per trusted main-frame navigation', async () => {
+     const ipcHandlers = new Map<string, (...args: any[]) => void>();
+     const webContentsHandlers = new Map<string, (...args: any[]) => void>();
+@@ -3133,7 +3351,7 @@ describe('GitHub OAuth command-capability grant', () => {
+       fs.writeFileSync(path.join(pluginRoot, bundleName, 'main.js'), source);
+       return crypto.createHash('sha256').update(source).digest('hex');
+     };
+-    const registrations = ['oauth-plugin', 'other-plugin'].map(bundleName => ({
++    const registrations = ['oauth-plugin', 'other-plugin', 'named-only-plugin'].map(bundleName => ({
+       bundleName,
+       packageName: `@example/${bundleName}`,
+       path: `static-plugins/${bundleName}`,
+@@ -3142,6 +3360,7 @@ describe('GitHub OAuth command-capability grant', () => {
+       sourceDigest: sourceDigest(bundleName),
+     }));
+     const invokeHandlers = new Map<string, (...args: any[]) => any>();
++    const eventHandlers = new Map<string, (...args: any[]) => any>();
+     const webContentsHandlers = new Map<string, (...args: any[]) => void>();
+     const webContents = {
+       id: 7,
+@@ -3154,7 +3373,9 @@ describe('GitHub OAuth command-capability grant', () => {
+     let destroyed = false;
+     const mainWindow = { webContents, on: vi.fn(), isDestroyed: () => destroyed } as any;
+     const ipcMain = {
+-      on: vi.fn(),
++      on: vi.fn((channel: string, handler: (...args: any[]) => any) => {
++        eventHandlers.set(channel, handler);
++      }),
+       handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
+         invokeHandlers.set(channel, handler);
+       }),
+@@ -3172,12 +3393,21 @@ describe('GitHub OAuth command-capability grant', () => {
+           source: 'shipped',
+           grants,
+           githubOAuth: true,
++          privateCapabilities: ['azureOAuth'],
+         },
+         {
+           bundleName: 'other-plugin',
+           packageName: '@example/other-plugin',
+           source: 'shipped',
+           grants,
++          privateCapabilities: ['githubOAuth'],
++        },
++        {
++          bundleName: 'named-only-plugin',
++          packageName: '@example/named-only-plugin',
++          source: 'shipped',
++          grants: [],
++          privateCapabilities: ['namedOnly'],
+         },
+       ],
+       'https://headlamp.test/',
+@@ -3194,6 +3424,7 @@ describe('GitHub OAuth command-capability grant', () => {
+       capabilities,
+       event,
+       privateCapabilities,
++      eventHandlers,
+       webContents,
+       webContentsHandlers,
+       destroy: () => (destroyed = true),
+@@ -3203,20 +3434,43 @@ describe('GitHub OAuth command-capability grant', () => {
+   it('publishes the optional grant only for the granted identity', async () => {
+     const { capabilities } = await registerGrantedPlugins();
+ 
+-    expect(capabilities).toHaveLength(2);
+-    expect(capabilities[0]).toMatchObject({ bundleName: 'oauth-plugin', githubOAuth: true });
++    expect(capabilities).toHaveLength(3);
++    expect(capabilities[0]).toMatchObject({
++      bundleName: 'oauth-plugin',
++      githubOAuth: true,
++      privateCapabilities: ['azureOAuth'],
++    });
+     expect(capabilities[1]).not.toHaveProperty('githubOAuth');
++    expect(capabilities[1]).toMatchObject({ privateCapabilities: ['githubOAuth'] });
++    expect(capabilities[2]).toMatchObject({
++      bundleName: 'named-only-plugin',
++      privateCapabilities: ['namedOnly'],
++    });
++    expect(capabilities[2]).not.toHaveProperty('githubOAuth');
+   });
+ 
+   it('authorizes only the granted capability from the trusted main frame', async () => {
+     const { capabilities, event, privateCapabilities, webContents } =
+       await registerGrantedPlugins();
+-    const [oauth, other] = capabilities.map((capability: any) => capability.capability);
++    const [oauth, other, namedOnly] = capabilities.map((capability: any) => capability.capability);
+ 
+     expect(privateCapabilities.authorizeGitHubOAuth(event, oauth)).toBe(true);
+     expect(privateCapabilities.isGitHubOAuthCapabilityLive(oauth)).toBe(true);
++    expect(privateCapabilities.authorizePrivateCapability(event, oauth, 'githubOAuth')).toBe(false);
++    expect(privateCapabilities.isPrivateCapabilityLive(oauth, 'githubOAuth')).toBe(false);
++    expect(privateCapabilities.authorizePrivateCapability(event, oauth, 'azureOAuth')).toBe(true);
++    expect(privateCapabilities.isPrivateCapabilityLive(oauth, 'azureOAuth')).toBe(true);
+     expect(privateCapabilities.authorizeGitHubOAuth(event, other)).toBe(false);
+     expect(privateCapabilities.isGitHubOAuthCapabilityLive(other)).toBe(false);
++    expect(privateCapabilities.authorizePrivateCapability(event, other, 'githubOAuth')).toBe(true);
++    expect(privateCapabilities.isPrivateCapabilityLive(other, 'githubOAuth')).toBe(true);
++    expect(privateCapabilities.authorizePrivateCapability(event, namedOnly, 'namedOnly')).toBe(
++      true
++    );
++    expect(privateCapabilities.isPrivateCapabilityLive(namedOnly, 'namedOnly')).toBe(true);
++    expect(privateCapabilities.authorizeGitHubOAuth(event, namedOnly)).toBe(false);
++    expect(privateCapabilities.authorizePrivateCapability(event, other, 'azureOAuth')).toBe(false);
++    expect(privateCapabilities.isPrivateCapabilityLive(other, 'azureOAuth')).toBe(false);
+     expect(privateCapabilities.authorizeGitHubOAuth(event, 'f'.repeat(64))).toBe(false);
+     expect(privateCapabilities.authorizeGitHubOAuth(event, undefined as never)).toBe(false);
+     expect(
+@@ -3234,6 +3488,24 @@ describe('GitHub OAuth command-capability grant', () => {
+     webContents.mainFrame.url = 'https://attacker.example/';
+     expect(privateCapabilities.authorizeGitHubOAuth(event, oauth)).toBe(false);
+     expect(privateCapabilities.isGitHubOAuthCapabilityLive(oauth)).toBe(false);
++    expect(privateCapabilities.authorizePrivateCapability(event, oauth, 'azureOAuth')).toBe(false);
++    expect(privateCapabilities.isPrivateCapabilityLive(oauth, 'azureOAuth')).toBe(false);
++  });
++
++  it('does not turn a named-only grant into command execution permission', async () => {
++    const { capabilities, event, eventHandlers } = await registerGrantedPlugins();
++    const namedOnly = capabilities[2].capability;
++
++    await eventHandlers.get('run-command')!(event, {
++      id: 'named-only-denied',
++      command: 'examplectl',
++      args: ['list'],
++      options: {},
++      permissionSecrets: {},
++      capability: namedOnly,
++    });
++
++    expect(event.sender.send).toHaveBeenCalledWith('command-exit', 'named-only-denied', -2);
+   });
+ 
+   it.each(['main-frame navigation', 'window destruction'])(
+@@ -3254,11 +3526,16 @@ describe('GitHub OAuth command-capability grant', () => {
+         webContentsHandlers.get('did-start-navigation')!({}, 'https://headlamp.test/', false, true);
+ 
+       expect(privateCapabilities.isGitHubOAuthCapabilityLive(oauth)).toBe(false);
++      expect(privateCapabilities.isPrivateCapabilityLive(oauth, 'azureOAuth')).toBe(false);
+       if (lifecycle !== 'window destruction') {
+         webContents.mainFrame.url = 'https://attacker.example/';
+         webContents.mainFrame.url = 'https://headlamp.test/';
+         expect(privateCapabilities.authorizeGitHubOAuth(event, oauth)).toBe(false);
+         expect(privateCapabilities.isGitHubOAuthCapabilityLive(oauth)).toBe(false);
++        expect(privateCapabilities.authorizePrivateCapability(event, oauth, 'azureOAuth')).toBe(
++          false
++        );
++        expect(privateCapabilities.isPrivateCapabilityLive(oauth, 'azureOAuth')).toBe(false);
+       }
+     }
+   );
 diff --git a/source/app/electron/runCmd.ts b/source/app/electron/runCmd.ts
-index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704beb260775 100644
+index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..8d89d9b45082907fbc1469b1ed31910034caaca1 100644
 --- a/source/app/electron/runCmd.ts
 +++ b/source/app/electron/runCmd.ts
-@@ -973,6 +973,25 @@ function getPluginsScriptPath(
+@@ -45,6 +45,8 @@ import { sanitizeExecutableEnvironment } from './shellEnv';
+ interface CommandData {
+   /** The unique ID of the command. */
+   id: string;
++  /** Secret used only by the renderer owner to cancel this command. */
++  cancelToken?: string;
+   /** The command to run. */
+   command: string;
+   /** The arguments to pass to the command. */
+@@ -102,6 +104,8 @@ export interface ProductPluginCommandPolicy {
+   }>;
+   /** Whether this exact plugin identity may use the product's GitHub OAuth client. */
+   githubOAuth?: boolean;
++  /** Named private main-process capabilities granted to this plugin identity. */
++  privateCapabilities?: string[];
+ }
+ 
+ // Keep these IPC contract interfaces in sync with frontend/src/plugin/commandCapabilities.ts.
+@@ -171,6 +175,8 @@ export interface PluginCommandCapability {
+   clusterRegistrationProviders: string[];
+   /** Present and true only when this plugin identity may use GitHub OAuth. */
+   githubOAuth?: boolean;
++  /** Named private main-process capabilities granted to this plugin identity. */
++  privateCapabilities?: string[];
+ }
+ 
+ /** Command capability state retained only by Electron's main process. */
+@@ -185,10 +191,22 @@ type RunCmdIpcListeners = {
+   requestPermissionSecrets: (event: IpcMainEvent) => void;
+   revokeCapabilities: () => void;
+   runCommand: (event: IpcMainEvent, eventData: CommandDataPartial) => Promise<void>;
++  cancelCommand: (event: IpcMainEvent, eventData: { id?: unknown; cancelToken?: unknown }) => void;
+ };
+ 
+ const runCmdIpcListeners = new WeakMap<Electron.IpcMain, RunCmdIpcListeners>();
+ 
++type ActiveCommand = {
++  senderId: number;
++  cancelToken?: string;
++  child: ChildProcessWithoutNullStreams;
++};
++
++type PendingCommand = {
++  cancelToken: string;
++  cancelled: boolean;
++};
++
+ type PluginConsentIdentity = Pick<
+   RegisteredPluginCommandCapability,
+   'source' | 'packageName' | 'bundleName'
+@@ -897,6 +915,9 @@ export function createProductCommandCapabilities(
+         provider => provider.id
+       ),
+       ...(policy.githubOAuth === true && { githubOAuth: true }),
++      ...(policy.privateCapabilities !== undefined && {
++        privateCapabilities: [...policy.privateCapabilities],
++      }),
+     });
+     capabilityRegistry.set(capability, { ...policy, webContentsId });
+   }
+@@ -973,6 +994,25 @@ function getPluginsScriptPath(
    return path.join(devPlugins, scriptName);
  }
  
@@ -307,16 +3124,40 @@ index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704b
  /**
   * Handles 'run-command' events from the renderer process.
   *
-@@ -1001,7 +1020,7 @@ export async function handleRunCommand(
+@@ -996,12 +1036,16 @@ export async function handleRunCommand(
+   permissionSecrets: Record<string, number>,
+   capabilityRegistry: Map<string, RegisteredPluginCommandCapability> = new Map(),
+   trustedStartUrl?: string,
+-  pluginRoots: PluginRoots = defaultPluginRoots()
++  pluginRoots: PluginRoots = defaultPluginRoots(),
++  activeCommands: Map<string, ActiveCommand> = new Map(),
++  pendingCommands: Map<string, PendingCommand> = new Map()
+ ): Promise<void> {
    const commandId = typeof eventData?.id === 'string' ? eventData.id : undefined;
++  const commandKey = commandId === undefined ? undefined : `${event.sender.id}:${commandId}`;
    const sendRejectedExit = (exitCode = -1) => {
      if (commandId) {
 -      event.sender.send('command-exit', commandId, exitCode);
++      if (commandKey) pendingCommands.delete(commandKey);
 +      sendCommandEvent(event, 'command-exit', commandId, exitCode);
      }
    };
  
-@@ -1113,7 +1132,8 @@ export async function handleRunCommand(
+@@ -1072,6 +1116,13 @@ export async function handleRunCommand(
+     return;
+   }
+ 
++  if (commandKey && commandData.cancelToken) {
++    pendingCommands.set(commandKey, {
++      cancelToken: commandData.cancelToken,
++      cancelled: false,
++    });
++  }
++
+   let shellEnvironment = process.env;
+   try {
+     const { getShellEnvironment } = await import('./main');
+@@ -1113,7 +1164,8 @@ export async function handleRunCommand(
      }
      if (!prepared.ok) {
        console.error('Plugin script unavailable', commandFailureContext(prepared.reason));
@@ -326,7 +3167,7 @@ index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704b
          'command-stderr',
          commandData.id,
          'Plugin installation provenance is missing or invalid. Reinstall the plugin.'
-@@ -1186,7 +1206,8 @@ export async function handleRunCommand(
+@@ -1186,7 +1238,8 @@ export async function handleRunCommand(
      if (failureReason) {
        console.error('Plugin executable unavailable', commandFailureContext(failureReason));
        if (failureReason === 'missing-receipt') {
@@ -336,7 +3177,7 @@ index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704b
            'command-stderr',
            commandData.id,
            'Plugin executable integrity metadata is missing. Update or reinstall the plugin.'
-@@ -1196,14 +1217,17 @@ export async function handleRunCommand(
+@@ -1196,14 +1249,17 @@ export async function handleRunCommand(
        return;
      }
    }
@@ -359,8 +3200,25 @@ index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704b
      sendRejectedExit(-2);
      return;
    }
-@@ -1239,17 +1263,17 @@ export async function handleRunCommand(
+@@ -1219,6 +1275,13 @@ export async function handleRunCommand(
+   // If the command is 'scriptjs', we pass the HEADLAMP_RUN_SCRIPT=true
+   // env var so that the Headlamp or Electron process runs the script.
+   let child: ChildProcessWithoutNullStreams;
++  const pending = commandKey ? pendingCommands.get(commandKey) : undefined;
++  if (pending?.cancelled) {
++    pendingCommands.delete(commandKey!);
++    removePreparedFiles();
++    sendRejectedExit(-4);
++    return;
++  }
+   try {
+     const env =
+       commandData.command === 'scriptjs'
+@@ -1237,19 +1300,26 @@ export async function handleRunCommand(
+     }) as ChildProcessWithoutNullStreams;
+   } catch (error) {
      removePreparedFiles();
++    if (commandKey) pendingCommands.delete(commandKey);
      const message = error instanceof Error ? error.message : String(error);
      console.error('Failed to spawn command', commandFailureContext(spawnFailureReason(error)));
 -    event.sender.send('command-stderr', commandData.id, message);
@@ -369,6 +3227,12 @@ index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704b
 +    sendCommandEvent(event, 'command-exit', commandData.id, -1);
      return;
    }
++  if (commandKey) pendingCommands.delete(commandKey);
++  activeCommands.set(commandData.id, {
++    senderId: event.sender.id,
++    cancelToken: commandData.cancelToken,
++    child,
++  });
  
    child.stdout.on('data', (data: string | Buffer) => {
 -    event.sender.send('command-stdout', commandData.id, data.toString());
@@ -381,7 +3245,7 @@ index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704b
    });
  
    let terminalEventSent = false;
-@@ -1258,13 +1282,13 @@ export async function handleRunCommand(
+@@ -1258,17 +1328,21 @@ export async function handleRunCommand(
        return;
      }
      terminalEventSent = true;
@@ -390,6 +3254,8 @@ index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704b
    };
  
    child.on('error', (err: Error) => {
++    activeCommands.delete(commandData.id);
++    if (commandKey) pendingCommands.delete(commandKey);
      removePreparedFiles();
      console.error('Command process error', commandFailureContext(spawnFailureReason(err)));
 -    event.sender.send('command-stderr', commandData.id, err.message);
@@ -397,6 +3263,151 @@ index 8d97bd7a5c95a7e59cccabbcfd1106743e65fc6e..bf49e9974b62fea234f57be08cec704b
      sendTerminalEvent(-1);
    });
  
+   child.on('close', (code: number | null) => {
++    activeCommands.delete(commandData.id);
++    if (commandKey) pendingCommands.delete(commandKey);
+     removePreparedFiles();
+     sendTerminalEvent(code);
+   });
+@@ -1332,6 +1406,14 @@ export interface PrivatePluginCapabilities {
+    * main-window document, for asynchronous completions without a live IPC sender.
+    */
+   isGitHubOAuthCapabilityLive(capability: string): boolean;
++  /** Authenticates a named private capability for this trusted renderer/plugin identity. */
++  authorizePrivateCapability(
++    event: Electron.IpcMainInvokeEvent,
++    capability: string,
++    privateCapability: string
++  ): boolean;
++  /** Reports whether a named private capability remains live for this document. */
++  isPrivateCapabilityLive(capability: string, privateCapability: string): boolean;
+ }
+ 
+ /** Returns a 128-bit bearer capability encoded without shell-sensitive characters. */
+@@ -1374,6 +1456,7 @@ export function setupRunCmdHandlers(
+   if (previousListeners) {
+     ipcMain.off('request-plugin-permission-secrets', previousListeners.requestPermissionSecrets);
+     ipcMain.off('run-command', previousListeners.runCommand);
++    ipcMain.off('cancel-command', previousListeners.cancelCommand);
+   }
+   ipcMain.removeHandler('register-plugin-command-capabilities');
+ 
+@@ -1460,6 +1543,8 @@ export function setupRunCmdHandlers(
+     revokeCapabilities();
+   });
+ 
++  const activeCommands = new Map<string, ActiveCommand>();
++  const pendingCommands = new Map<string, PendingCommand>();
+   const runCommand = (event: IpcMainEvent, eventData: CommandDataPartial) =>
+     handleRunCommand(
+       event,
+@@ -1468,10 +1553,39 @@ export function setupRunCmdHandlers(
+       commandPermissionSecrets,
+       capabilityRegistry,
+       trustedStartUrl,
+-      pluginRoots ?? defaultPluginRoots()
++      pluginRoots ?? defaultPluginRoots(),
++      activeCommands,
++      pendingCommands
+     );
++  const cancelCommand = (
++    event: IpcMainEvent,
++    eventData: { id?: unknown; cancelToken?: unknown }
++  ) => {
++    if (
++      !isTrustedMainFrameEvent(event) ||
++      typeof eventData?.id !== 'string' ||
++      typeof eventData.cancelToken !== 'string'
++    ) {
++      return;
++    }
++    const active = activeCommands.get(eventData.id);
++    if (active?.senderId === event.sender.id && active.cancelToken === eventData.cancelToken) {
++      active.child.kill();
++    } else {
++      const pending = pendingCommands.get(`${event.sender.id}:${eventData.id}`);
++      if (pending?.cancelToken === eventData.cancelToken) {
++        pending.cancelled = true;
++      }
++    }
++  };
+   ipcMain.on('run-command', runCommand);
+-  runCmdIpcListeners.set(ipcMain, { requestPermissionSecrets, revokeCapabilities, runCommand });
++  ipcMain.on('cancel-command', cancelCommand);
++  runCmdIpcListeners.set(ipcMain, {
++    requestPermissionSecrets,
++    revokeCapabilities,
++    runCommand,
++    cancelCommand,
++  });
+ 
+   setupProxyHandlers(
+     mainWindow,
+@@ -1484,6 +1598,34 @@ export function setupRunCmdHandlers(
+     isTrustedMainFrameEvent
+   );
+ 
++  const authorizePrivateCapability = (
++    event: Electron.IpcMainInvokeEvent,
++    capability: string,
++    privateCapability: string
++  ) => {
++    const registered =
++      typeof capability === 'string' ? capabilityRegistry.get(capability) : undefined;
++    return (
++      registered?.privateCapabilities?.includes(privateCapability) === true &&
++      registered.webContentsId === event.sender.id &&
++      event.sender === mainWindow.webContents &&
++      event.senderFrame === mainWindow.webContents.mainFrame &&
++      (trustedStartUrl === undefined ||
++        isTrustedDocumentUrl(event.senderFrame.url, trustedStartUrl))
++    );
++  };
++  const isPrivateCapabilityLive = (capability: string, privateCapability: string) => {
++    const registered =
++      typeof capability === 'string' ? capabilityRegistry.get(capability) : undefined;
++    return (
++      registered?.privateCapabilities?.includes(privateCapability) === true &&
++      !mainWindow.isDestroyed() &&
++      registered.webContentsId === mainWindow.webContents.id &&
++      (trustedStartUrl === undefined ||
++        isTrustedDocumentUrl(mainWindow.webContents.mainFrame.url, trustedStartUrl))
++    );
++  };
++
+   return {
+     authorizeClusterRegistration(event, providerId, capability) {
+       const registered = capabilityRegistry.get(capability);
+@@ -1512,7 +1654,6 @@ export function setupRunCmdHandlers(
+       );
+     },
+     isGitHubOAuthCapabilityLive(capability) {
+-      // Reads the current registry and document; navigation and window close revoke.
+       const registered =
+         typeof capability === 'string' ? capabilityRegistry.get(capability) : undefined;
+       return (
+@@ -1523,6 +1664,8 @@ export function setupRunCmdHandlers(
+           isTrustedDocumentUrl(mainWindow.webContents.mainFrame.url, trustedStartUrl))
+       );
+     },
++    authorizePrivateCapability,
++    isPrivateCapabilityLive,
+   };
+ }
+ 
+@@ -1546,6 +1689,12 @@ export function validateCommandData(eventData: CommandDataPartial): [boolean, st
+   if (typeof eventData.id !== 'string' || !eventData.id) {
+     return [false, `Invalid eventData.id: ${eventData.id}`];
+   }
++  if (
++    eventData.cancelToken !== undefined &&
++    (typeof eventData.cancelToken !== 'string' || !/^[a-f0-9]{32}$/.test(eventData.cancelToken))
++  ) {
++    return [false, 'Invalid command cancellation token'];
++  }
+   if (typeof eventData.command !== 'string' || !eventData.command) {
+     return [false, `Invalid eventData.command: ${eventData.command}`];
+   }
 diff --git a/source/app/package.json b/source/app/package.json
 index bdcec5427b09cf22faa2a6e55d38c44ee9fc533c..1eb53b8b9a4a6751c1734f405e24821f2ebc6664 100644
 --- a/source/app/package.json
@@ -411,6 +3422,164 @@ index bdcec5427b09cf22faa2a6e55d38c44ee9fc533c..1eb53b8b9a4a6751c1734f405e24821f
    "optionalDependencies": {
      "dmg-license": "^1.0.11"
    }
+diff --git a/source/app/scripts/build-manifest.ts b/source/app/scripts/build-manifest.ts
+index 320911ab0c38f432a07019609b1b6df512c769f3..dbfe2b70a291d851ad0a6dddcbb09baaad6a30eb 100644
+--- a/source/app/scripts/build-manifest.ts
++++ b/source/app/scripts/build-manifest.ts
+@@ -37,6 +37,12 @@ export type BuildManifest = {
+   /** Optional GitHub App public-client identity for browser sign-in. */
+   githubOAuth?: { clientId: string; clientSecret: string };
+ 
++  /** Optional Azure public-client identity and allowed sovereign-cloud token endpoints. */
++  azureOAuth?: {
++    clientId: string;
++    clouds: Array<{ name: string; authority: string; scopes: string[] }>;
++  };
++
+   /** Reusable command grant arrays referenced by command policies. */
+   commandSets?: Record<string, RunCommandGrant[]>;
+ 
+@@ -135,6 +141,8 @@ export interface ProductPluginRunCommands {
+   clusterRegistrationProviders?: ProductClusterRegistrationProvider[];
+   /** Grants these exact plugin identities the product's GitHub OAuth client. */
+   githubOAuth?: boolean;
++  /** Named private main-process capabilities granted to these plugin identities. */
++  privateCapabilities?: string[];
+ }
+ 
+ /** Validated command policy for one plugin identity and inventory. */
+@@ -164,12 +172,31 @@ export interface ProductPluginCommandPolicy {
+   clusterRegistrationProviders: ProductClusterRegistrationProvider[];
+   /** Present and true when this verified plugin identity may use GitHub OAuth. */
+   githubOAuth?: boolean;
++  /** Named private main-process capabilities granted to this verified plugin identity. */
++  privateCapabilities?: string[];
+ }
+ 
+ const COMMAND_POLICY_DOCS_FILE = 'docs/development/plugins/command-capabilities.md';
+ const COMMAND_POLICY_DOCS_URL =
+   'https://headlamp.dev/docs/latest/development/plugins/command-capabilities/#product-manifest-policy';
+ 
++function isHttpsOrigin(value: string): boolean {
++  try {
++    const url = new URL(value);
++    return (
++      url.protocol === 'https:' &&
++      !url.username &&
++      !url.password &&
++      url.pathname === '/' &&
++      !url.search &&
++      !url.hash &&
++      value === url.origin
++    );
++  } catch {
++    return false;
++  }
++}
++
+ /** An Electron Builder target with an explicit architecture selection. */
+ type BuildTargetDescriptor = {
+   /** Electron Builder package target name. */
+@@ -387,6 +414,53 @@ export function validateBuildManifest(value: unknown): BuildManifest {
+   }
+ 
+   const manifest = value as BuildManifest;
++  const azureOAuth = manifest.azureOAuth as unknown;
++  if (azureOAuth !== undefined) {
++    const config = (
++      typeof azureOAuth === 'object' && azureOAuth !== null && !Array.isArray(azureOAuth)
++        ? azureOAuth
++        : {}
++    ) as {
++      clientId?: unknown;
++      clouds?: Array<{ name?: unknown; authority?: unknown; scopes?: unknown }>;
++    };
++    const names = Array.isArray(config.clouds) ? config.clouds.map(cloud => cloud?.name) : [];
++    if (
++      typeof azureOAuth !== 'object' ||
++      azureOAuth === null ||
++      Array.isArray(azureOAuth) ||
++      Object.keys(azureOAuth).some(key => !['clientId', 'clouds'].includes(key)) ||
++      typeof config.clientId !== 'string' ||
++      !/^[A-Za-z0-9._-]{1,256}$/.test(config.clientId) ||
++      !Array.isArray(config.clouds) ||
++      config.clouds.length < 1 ||
++      config.clouds.length > 16 ||
++      new Set(names).size !== names.length ||
++      config.clouds.some(
++        cloud =>
++          typeof cloud !== 'object' ||
++          cloud === null ||
++          Array.isArray(cloud) ||
++          Object.keys(cloud).some(key => !['name', 'authority', 'scopes'].includes(key)) ||
++          typeof cloud.name !== 'string' ||
++          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(cloud.name) ||
++          typeof cloud.authority !== 'string' ||
++          !isHttpsOrigin(cloud.authority) ||
++          !Array.isArray(cloud.scopes) ||
++          cloud.scopes.length < 1 ||
++          cloud.scopes.length > 16 ||
++          new Set(cloud.scopes).size !== cloud.scopes.length ||
++          cloud.scopes.some(
++            scope =>
++              typeof scope !== 'string' ||
++              scope.length > 2048 ||
++              !/^https:\/\/[^\s]+\/\.default$/i.test(scope)
++          )
++      )
++    ) {
++      throw new Error('Build manifest azureOAuth configuration is invalid');
++    }
++  }
+   const githubOAuth = manifest.githubOAuth as unknown;
+   if (githubOAuth !== undefined) {
+     const credential = /^[A-Za-z0-9._-]{1,256}$/;
+@@ -599,6 +673,7 @@ export function productPluginCommandPolicies(
+             'commandSets',
+             'clusterRegistrationProviders',
+             'githubOAuth',
++            'privateCapabilities',
+           ].includes(key)
+       )
+     ) {
+@@ -730,6 +805,27 @@ export function productPluginCommandPolicies(
+         `Build manifest runCommands[${index}] cannot grant GitHub OAuth to user plugins`
+       );
+     }
++    if (
++      policy.privateCapabilities !== undefined &&
++      (!Array.isArray(policy.privateCapabilities) ||
++        policy.privateCapabilities.length > 16 ||
++        new Set(policy.privateCapabilities).size !== policy.privateCapabilities.length ||
++        policy.privateCapabilities.some(
++          name =>
++            typeof name !== 'string' ||
++            name.length === 0 ||
++            name.length > 64 ||
++            name === 'githubOAuth' ||
++            !/^[a-z][A-Za-z0-9._-]*$/.test(name)
++        ))
++    ) {
++      throw new Error(`Invalid build manifest runCommands[${index}].privateCapabilities`);
++    }
++    if (policy.pluginLocation === 'user' && (policy.privateCapabilities?.length ?? 0) > 0) {
++      throw new Error(
++        `Build manifest runCommands[${index}] cannot grant private capabilities to user plugins`
++      );
++    }
+     for (const tool of pluginExecutables) {
+       if (!parsedGrants.some(grant => grant.tool === tool)) {
+         throw new Error(`Unused build manifest runCommands[${index}] plugin executable ${tool}`);
+@@ -825,6 +921,9 @@ export function productPluginCommandPolicies(
+           grants,
+           clusterRegistrationProviders,
+           ...(policy.githubOAuth === true && { githubOAuth: true }),
++          ...(policy.privateCapabilities !== undefined && {
++            privateCapabilities: [...policy.privateCapabilities],
++          }),
+         });
+       }
+     }
 diff --git a/source/app/scripts/coverage.d.ts b/source/app/scripts/coverage.d.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..3a30dc7caca623cec9a94a3769f3c432cd33d06c
@@ -1133,6 +4302,181 @@ index 60765d2b8f22fb499048f08c850dd4dfdff8f4c9..86261c4cd578ae8014687dd26b5159de
      "errorReporting": {
        "githubIssueUrl": "https://github.com/example/product/issues/new?labels=bug",
        "buttonLabel": "Contact support"
+diff --git a/source/docs/development/plugins/command-capabilities.md b/source/docs/development/plugins/command-capabilities.md
+index bad07398ff0631f564d2259e8b65a9288d38e108..2ad01f6a4eb095dbed26531e36e2c34732355f48 100644
+--- a/source/docs/development/plugins/command-capabilities.md
++++ b/source/docs/development/plugins/command-capabilities.md
+@@ -140,14 +140,20 @@ top-level `commandSets` object. A policy can use `commandSets` instead of inline
+ ```json
+ {
+   "commandSets": {
+-    "examplectl-read": [{ "tool": "examplectl", "args": ["list"], "allowTrailingArgs": true }],
+-    "example-plugin-script": [{ "tool": "scriptjs", "args": ["example-plugin/run.js"] }]
++    "examplectl-read": [
++      { "tool": "examplectl", "args": ["list"], "allowTrailingArgs": true }
++    ],
++    "example-plugin-script": [
++      { "tool": "scriptjs", "args": ["example-plugin/run.js"] }
++    ]
+   },
+   "runCommands": [
+     {
+       "environment": "development",
+       "pluginLocation": "development",
+-      "plugins": [{ "bundleName": "example-plugin", "packageName": "@example/plugin" }],
++      "plugins": [
++        { "bundleName": "example-plugin", "packageName": "@example/plugin" }
++      ],
+       "commandSets": ["examplectl-read", "example-plugin-script"]
+     }
+   ]
+@@ -174,11 +180,15 @@ verified plugin command access. The plugin passes the tool and arguments
+ at invocation time:
+ 
+ ```ts
+-import type { PluginRunCommand } from '@kinvolk/headlamp-plugin/lib';
++import type { PluginRunCommand } from "@kinvolk/headlamp-plugin/lib";
+ 
+ declare const pluginRunCommand: PluginRunCommand;
+ 
+-const process = pluginRunCommand('examplectl', ['project', 'list', '--output', 'json'], {});
++const process = pluginRunCommand(
++  "examplectl",
++  ["project", "list", "--output", "json"],
++  {}
++);
+ ```
+ 
+ The empty options object is intentional. Capability-authorized plugins cannot
+@@ -285,6 +295,22 @@ regenerated after a main-frame reload and revoked when the window closes. A
+ token from another plugin, another window, or a previous load is rejected before
+ a process is created.
+ 
++## Named private capabilities
++
++A product can grant named main-process capabilities to an exact verified plugin
++identity with `runCommands[].privateCapabilities`. Capability names are opaque to
++Headlamp: a trusted Electron integration supplies the behavior associated with
++each name. The grant uses the same provenance-verified token as command
++execution but does not authorize commands by itself.
++
++Names are limited to 64 characters and use a lower-case leading letter followed
++by letters, digits, `.`, `_`, or `-`. Grants are allowed for `shipped` and
++`development` inventories, not user-installed plugins. Product integrations must
++bind a requested name to the returned capability and re-check that the capability
++remains live before asynchronous results are delivered. The reserved
++`githubOAuth` name remains governed exclusively by its dedicated boolean grant
++so a named capability cannot be confused with the existing token-bearing bridge.
++
+ ## Private GitHub OAuth
+ 
+ A desktop product can grant GitHub browser authentication to an exact verified
+@@ -307,7 +333,9 @@ interface GitHubOAuthResult {
+ 
+ declare const pluginGitHubOAuth: {
+   startGitHubOAuth(): Promise<{ success: boolean; error?: string }>;
+-  onGitHubOAuthCallback(callback: (result: GitHubOAuthResult) => void): () => void;
++  onGitHubOAuthCallback(
++    callback: (result: GitHubOAuthResult) => void
++  ): () => void;
+   refreshGitHubOAuth(refreshToken: string): Promise<GitHubOAuthResult>;
+ };
+ ```
+diff --git a/source/frontend/src/components/App/runCommand.test.ts b/source/frontend/src/components/App/runCommand.test.ts
+index 5dd746ca72aa2953d6bc5252b43feb709d5d5d01..71977be21c11d6f32387e4556f63c7b23fa3a6ee 100644
+--- a/source/frontend/src/components/App/runCommand.test.ts
++++ b/source/frontend/src/components/App/runCommand.test.ts
+@@ -51,6 +51,7 @@ describe('runCommand', () => {
+       receive
+     );
+     const commandId = send.mock.calls[0][1].id;
++    const cancelToken = send.mock.calls[0][1].cancelToken;
+     const stdout = vi.fn();
+     const stderr = vi.fn();
+     const exit = vi.fn();
+@@ -58,6 +59,7 @@ describe('runCommand', () => {
+     command.stdout.on('data', stdout);
+     command.stderr.on('data', stderr);
+     command.on('exit', exit);
++    command.cancel();
+ 
+     listeners.get('command-stdout')?.('another-command', 'ignored');
+     listeners.get('command-stderr')?.('another-command', 'ignored');
+@@ -68,11 +70,13 @@ describe('runCommand', () => {
+ 
+     expect(send).toHaveBeenCalledWith('run-command', {
+       id: commandId,
++      cancelToken,
+       command: 'gh',
+       args: ['auth', 'status'],
+       options: { cwd: '/tmp' },
+       permissionSecrets: { TOKEN: 7 },
+     });
++    expect(send).toHaveBeenCalledWith('cancel-command', { id: commandId, cancelToken });
+     expect(stdout).toHaveBeenCalledOnce();
+     expect(stdout).toHaveBeenCalledWith('output');
+     expect(stderr).toHaveBeenCalledOnce();
+diff --git a/source/frontend/src/components/App/runCommand.ts b/source/frontend/src/components/App/runCommand.ts
+index 7e1c1789a463032b25ee04c031da7d49789a7491..5f6dfc9eae1463ed0c72274229483b04540ceb47 100644
+--- a/source/frontend/src/components/App/runCommand.ts
++++ b/source/frontend/src/components/App/runCommand.ts
+@@ -62,14 +62,17 @@ export function runCommand(
+   permissionSecrets?: Record<string, number>,
+   desktopApiSend?: (
+     channel: string,
+-    data: {
+-      id: string;
+-      command: string;
+-      args: string[];
+-      options: {};
+-      permissionSecrets: Record<string, number>;
+-      capability?: string;
+-    }
++    data:
++      | {
++          id: string;
++          cancelToken: string;
++          command: string;
++          args: string[];
++          options: {};
++          permissionSecrets: Record<string, number>;
++          capability?: string;
++        }
++      | { id: string; cancelToken: string }
+   ) => void,
+   desktopApiReceive?: (
+     channel: string,
+@@ -80,6 +83,7 @@ export function runCommand(
+   stdout: { on: (event: string, listener: (chunk: any) => void) => void };
+   stderr: { on: (event: string, listener: (chunk: any) => void) => void };
+   on: (event: string, listener: (code: number | null) => void) => void;
++  cancel: () => void;
+ } {
+   if (!window.desktopApi) {
+     throw new Error('runCommand only works in Headlamp app mode.');
+@@ -95,6 +99,7 @@ export function runCommand(
+   // Generate a unique ID for the command, so that we can distinguish between
+   // multiple commands running at the same time.
+   const id = `${new Date().getTime()}-${Math.random().toString(36)}`;
++  const cancelToken = crypto.randomUUID().replaceAll('-', '');
+ 
+   const stdout = new EventTarget();
+   const removeStdout = desktopApiReceive(
+@@ -135,6 +140,7 @@ export function runCommand(
+   // to snoop on the secrets that plugins are sending.
+   desktopApiSend('run-command', {
+     id,
++    cancelToken,
+     command,
+     args,
+     options,
+@@ -153,5 +159,6 @@ export function runCommand(
+     },
+     on: (event: string, listener: (code: number | null) => void) =>
+       exit.addEventListener(event, (e: any) => listener(e.detail)),
++    cancel: () => desktopApiSend?.('cancel-command', { id, cancelToken }),
+   };
+ }
 diff --git a/source/frontend/src/components/App/themeSlice.test.tsx b/source/frontend/src/components/App/themeSlice.test.tsx
 index 287a48d5f0bebafb735eb4717866ad8648027d47..afaa30921e044ed0073fb907d7a5dd5b48c2105b 100644
 --- a/source/frontend/src/components/App/themeSlice.test.tsx
@@ -2091,6 +5435,392 @@ index cbf8dde6da68282c2e2fe4cbcc14a8cdc92f5927..b67ad10f6028c0709c651a3c8f14f1ea
    }
  
    return response;
+diff --git a/source/frontend/src/plugin/azureOAuth.test.ts b/source/frontend/src/plugin/azureOAuth.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5503659fad8a71fa46ccc21d7680efc9b0324e1a
+--- /dev/null
++++ b/source/frontend/src/plugin/azureOAuth.test.ts
+@@ -0,0 +1,109 @@
++/*
++ * Copyright 2025 The Kubernetes Authors
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++import {
++  type AzureOAuthBridge,
++  captureAzureOAuthBridge,
++  getPluginAzureOAuthArgValues,
++} from './azureOAuth';
++import type { PluginCommandCapability } from './commandCapabilities';
++import type { PluginInfo } from './pluginsSlice';
++
++const CAPABILITY = 'a'.repeat(64);
++const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
++const plugin = {
++  name: '@example/plugin',
++  folderName: 'example-plugin',
++  source: 'shipped',
++  type: 'shipped',
++} as PluginInfo;
++const granted: PluginCommandCapability = {
++  bundleName: 'example-plugin',
++  packageName: '@example/plugin',
++  source: 'shipped',
++  capability: CAPABILITY,
++  clusterRegistrationProviders: [],
++  privateCapabilities: ['azureOAuth'],
++};
++
++function bridge(): AzureOAuthBridge {
++  return {
++    start: vi.fn().mockResolvedValue({ success: true }),
++    status: vi.fn().mockResolvedValue({ success: true, pending: true }),
++    request: vi.fn().mockResolvedValue({
++      success: true,
++      response: { status: 200, headers: {}, bodyText: '{}' },
++    }),
++    cancelRequest: vi.fn().mockResolvedValue({ success: true }),
++    cancel: vi.fn().mockResolvedValue({ success: true }),
++    logout: vi.fn().mockResolvedValue({ success: true }),
++  };
++}
++
++describe('private Azure OAuth facade', () => {
++  beforeEach(() => {
++    vi.spyOn(crypto, 'randomUUID').mockReturnValue(SESSION_ID);
++  });
++
++  it('injects a facade only for the exact granted plugin identity', async () => {
++    const raw = bridge();
++    const [names, values] = getPluginAzureOAuthArgValues([granted], plugin, raw);
++
++    expect(names).toEqual(['pluginAzureOAuth']);
++    const facade = values[0] as Record<string, (...args: any[]) => Promise<unknown>>;
++    expect(facade).not.toHaveProperty('getAzureToken');
++    await facade.startAzureLogin('AzureCloud', 'scope');
++    const request = {
++      scope: 'scope',
++      tenantId: 'tenant',
++      url: 'https://management.azure.com/resource',
++      method: 'GET',
++    };
++    await facade.requestAzure(request);
++    await facade.cancelAzureRequest('request-id');
++    expect(raw.start).toHaveBeenCalledWith(CAPABILITY, SESSION_ID, 'AzureCloud', 'scope');
++    expect(raw.request).toHaveBeenCalledWith(CAPABILITY, SESSION_ID, request);
++    expect(raw.cancelRequest).toHaveBeenCalledWith(CAPABILITY, SESSION_ID, 'request-id');
++  });
++
++  it.each([
++    ['another package', [granted], { ...plugin, name: '@other/plugin' }],
++    ['another bundle', [granted], { ...plugin, folderName: 'other' }],
++    ['an ungranted capability', [{ ...granted, privateCapabilities: undefined }], plugin],
++    ['a malformed capability', [{ ...granted, capability: 'invalid' }], plugin],
++  ])('withholds the facade from %s', (_name, capabilities, candidate) => {
++    expect(
++      getPluginAzureOAuthArgValues(
++        capabilities as PluginCommandCapability[],
++        candidate as PluginInfo,
++        bridge()
++      )
++    ).toEqual([[], []]);
++  });
++
++  it('captures bridge functions before plugins can mutate the global object', async () => {
++    const raw = bridge();
++    const original = raw.start;
++    const captured = captureAzureOAuthBridge(raw)!;
++    raw.start = vi.fn();
++
++    await captured.start(CAPABILITY, SESSION_ID, 'AzureCloud', 'scope');
++
++    expect(original).toHaveBeenCalledWith(CAPABILITY, SESSION_ID, 'AzureCloud', 'scope');
++    expect(raw.start).not.toHaveBeenCalled();
++  });
++});
+diff --git a/source/frontend/src/plugin/azureOAuth.ts b/source/frontend/src/plugin/azureOAuth.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9aa006d94fdf4bd4c58ff6b4c2093df13cebaa33
+--- /dev/null
++++ b/source/frontend/src/plugin/azureOAuth.ts
+@@ -0,0 +1,205 @@
++/*
++ * Copyright 2025 The Kubernetes Authors
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++import { findPluginCapability, type PluginCommandCapability } from './commandCapabilities';
++import type { PluginInfo } from './pluginsSlice';
++
++export interface AzureOAuthResult {
++  success: boolean;
++  error?: string;
++  code?: string;
++  transportError?: boolean;
++  sessionExpired?: boolean;
++  pending?: boolean;
++  account?: { username?: string; tenantId?: string };
++  prompt?: { userCode: string; verificationUri: string; message: string };
++  response?: {
++    status: number;
++    headers: Record<string, string>;
++    bodyText: string;
++  };
++}
++
++export interface AzureOAuthBridge {
++  start(
++    capability: string,
++    sessionId: string,
++    cloud: string,
++    scope: string
++  ): Promise<AzureOAuthResult>;
++  status(capability: string, sessionId: string): Promise<AzureOAuthResult>;
++  request(
++    capability: string,
++    sessionId: string,
++    request: {
++      requestId?: string;
++      scope: string;
++      tenantId?: string;
++      url: string;
++      method: string;
++      bodyText?: string;
++      contentType?: string;
++      ifMatch?: string;
++      timeoutMs?: number;
++    }
++  ): Promise<AzureOAuthResult>;
++  /** Cancels one in-flight broker request without clearing the native session. */
++  cancelRequest(
++    capability: string,
++    sessionId: string,
++    requestId: string
++  ): Promise<AzureOAuthResult>;
++  cancel(capability: string, sessionId: string): Promise<AzureOAuthResult>;
++  logout(capability: string, sessionId: string): Promise<AzureOAuthResult>;
++}
++
++export interface PluginAzureOAuth {
++  startAzureLogin(cloud: string, scope: string): Promise<AzureOAuthResult>;
++  getAzureLoginStatus(): Promise<AzureOAuthResult>;
++  requestAzure(request: {
++    requestId?: string;
++    scope: string;
++    tenantId?: string;
++    url: string;
++    method: string;
++    bodyText?: string;
++    contentType?: string;
++    ifMatch?: string;
++    timeoutMs?: number;
++  }): Promise<AzureOAuthResult>;
++  /** Cancels the exact request UUID without exposing an IPC controller to the plugin. */
++  cancelAzureRequest(requestId: string): Promise<AzureOAuthResult>;
++  cancelAzureLogin(): Promise<AzureOAuthResult>;
++  logoutAzure(): Promise<AzureOAuthResult>;
++}
++
++export function captureAzureOAuthBridge(
++  bridge: Partial<AzureOAuthBridge> | undefined
++): AzureOAuthBridge | undefined {
++  const start = bridge?.start;
++  const status = bridge?.status;
++  const request = bridge?.request;
++  const cancelRequest = bridge?.cancelRequest;
++  const cancel = bridge?.cancel;
++  const logout = bridge?.logout;
++  if (
++    typeof start !== 'function' ||
++    typeof status !== 'function' ||
++    typeof request !== 'function' ||
++    typeof cancelRequest !== 'function' ||
++    typeof cancel !== 'function' ||
++    typeof logout !== 'function'
++  ) {
++    return undefined;
++  }
++  return Object.freeze({ start, status, request, cancelRequest, cancel, logout });
++}
++
++function createPluginAzureOAuth(capability: string, bridge: AzureOAuthBridge): PluginAzureOAuth {
++  const failed = (): AzureOAuthResult => ({
++    success: false,
++    error: 'Azure authentication failed',
++  });
++  let sessionId: string | undefined;
++  return Object.freeze({
++    async startAzureLogin(cloud: string, scope: string) {
++      const requestedSessionId = crypto.randomUUID();
++      sessionId = requestedSessionId;
++      try {
++        const result = await bridge.start(capability, requestedSessionId, cloud, scope);
++        if (!result.success && sessionId === requestedSessionId) sessionId = undefined;
++        return result;
++      } catch {
++        if (sessionId === requestedSessionId) sessionId = undefined;
++        return failed();
++      }
++    },
++    async getAzureLoginStatus() {
++      const requestedSessionId = sessionId;
++      if (!requestedSessionId) return failed();
++      try {
++        return await bridge.status(capability, requestedSessionId);
++      } catch {
++        return failed();
++      }
++    },
++    async requestAzure(request: {
++      requestId?: string;
++      scope: string;
++      tenantId?: string;
++      url: string;
++      method: string;
++      body?: unknown;
++      ifMatch?: string;
++      timeoutMs?: number;
++    }) {
++      const requestedSessionId = sessionId;
++      if (!requestedSessionId) return failed();
++      try {
++        return await bridge.request(capability, requestedSessionId, request);
++      } catch {
++        return failed();
++      }
++    },
++    async cancelAzureRequest(requestId: string) {
++      const requestedSessionId = sessionId;
++      if (!requestedSessionId) return { success: true };
++      try {
++        return await bridge.cancelRequest(capability, requestedSessionId, requestId);
++      } catch {
++        return failed();
++      }
++    },
++    async cancelAzureLogin() {
++      const requestedSessionId = sessionId;
++      if (!requestedSessionId) return { success: true };
++      try {
++        const result = await bridge.cancel(capability, requestedSessionId);
++        if (result.success && sessionId === requestedSessionId) sessionId = undefined;
++        return result;
++      } catch {
++        return failed();
++      }
++    },
++    async logoutAzure() {
++      const requestedSessionId = sessionId;
++      if (!requestedSessionId) return { success: true };
++      try {
++        const result = await bridge.logout(capability, requestedSessionId);
++        if (result.success && sessionId === requestedSessionId) sessionId = undefined;
++        return result;
++      } catch {
++        return failed();
++      }
++    },
++  });
++}
++
++export function getPluginAzureOAuthArgValues(
++  capabilities: PluginCommandCapability[],
++  plugin: PluginInfo,
++  bridge: AzureOAuthBridge | undefined
++): [string[], unknown[]] {
++  const capability = findPluginCapability(capabilities, plugin);
++  if (
++    !bridge ||
++    !capability?.privateCapabilities?.includes('azureOAuth') ||
++    !/^[0-9a-f]{64}$/.test(capability.capability)
++  ) {
++    return [[], []];
++  }
++  return [['pluginAzureOAuth'], [createPluginAzureOAuth(capability.capability, bridge)]];
++}
+diff --git a/source/frontend/src/plugin/commandCapabilities.test.ts b/source/frontend/src/plugin/commandCapabilities.test.ts
+index 7400a914c895c646506edf820e231f96946736a9..a1f2a378cbf6398c03b98a771d00d557e8b239e0 100644
+--- a/source/frontend/src/plugin/commandCapabilities.test.ts
++++ b/source/frontend/src/plugin/commandCapabilities.test.ts
+@@ -133,6 +133,7 @@ describe('preparePluginCommandCapabilities', () => {
+         capability: 'secret',
+         clusterRegistrationProviders: ['example'],
+         githubOAuth: true,
++        privateCapabilities: ['exampleOAuth'],
+       },
+     ];
+     const bridge = { register: vi.fn().mockResolvedValue(capabilities) };
+diff --git a/source/frontend/src/plugin/commandCapabilities.ts b/source/frontend/src/plugin/commandCapabilities.ts
+index b5eeb5b3618a837a4dc95ee0b4888434481c52e2..7e48c7e71a97355b1b510246609b1345bf7d8a8b 100644
+--- a/source/frontend/src/plugin/commandCapabilities.ts
++++ b/source/frontend/src/plugin/commandCapabilities.ts
+@@ -85,6 +85,8 @@ export interface PluginCommandCapability {
+   clusterRegistrationProviders: string[];
+   /** Present and true only when this plugin identity may use GitHub OAuth. */
+   githubOAuth?: boolean;
++  /** Named private main-process capabilities granted to this plugin identity. */
++  privateCapabilities?: string[];
+ }
+ 
+ interface PluginCommandCapabilitiesBridge {
+diff --git a/source/frontend/src/plugin/index.ts b/source/frontend/src/plugin/index.ts
+index d000d4aea480ba77d3302a1c6dcb34bcc03c85a0..16d58acce4d5ea546a668161421188296c06b54a 100644
+--- a/source/frontend/src/plugin/index.ts
++++ b/source/frontend/src/plugin/index.ts
+@@ -53,6 +53,7 @@ import { eventAction, HeadlampEventType } from '../redux/headlampEventSlice';
+ import store from '../redux/stores/store';
+ import { PluginSettingsAPI } from '../settings/pluginSettings';
+ import * as stateless from '../stateless/index';
++import { captureAzureOAuthBridge, getPluginAzureOAuthArgValues } from './azureOAuth';
+ import { withClusterPreOpenPlugin } from './clusterPreOpen';
+ import { getClusterProxyArgValues, isTrustedClusterProxyPlugin } from './clusterProxy';
+ import {
+@@ -807,6 +808,7 @@ export async function fetchAndExecutePlugins(
+   const pluginRegisterCluster = window?.desktopApi?.registerCluster;
+   const pluginGitHubOAuthBridge = captureGitHubOAuthBridge(window?.desktopApi?.githubOAuth);
+   const pluginStartClusterProxy = window?.desktopApi?.startClusterProxy;
++  const pluginAzureOAuthBridge = captureAzureOAuthBridge(window?.desktopApi?.azureOAuth);
+   const internalRunCommand = runCommand;
+   const PrivateFunction = Function;
+   const internalRunPlugin = runPlugin;
+@@ -889,6 +891,14 @@ export async function fetchAndExecutePlugins(
+             argumentValues.push(productRunCommand, pluginPath);
+           }
+ 
++          const [azureOAuthArgs, azureOAuthValues] = getPluginAzureOAuthArgValues(
++            commandCapabilities,
++            packageInfosToExecute[index],
++            pluginAzureOAuthBridge
++          );
++          argumentNames.push(...azureOAuthArgs);
++          argumentValues.push(...azureOAuthValues);
++
+           if (isPackage['aks-desktop']) {
+             const [proxyArgs, proxyValues] = getClusterProxyArgValues(
+               isTrustedAksDesktop,
 diff --git a/source/frontend/src/plugin/pluginI18n.test.ts b/source/frontend/src/plugin/pluginI18n.test.ts
 index cebcee1a77a53f1be06d1c2e2b0d7aae24fdb666..74bae55048396dbe8be2d167d8e8547479e2d910 100644
 --- a/source/frontend/src/plugin/pluginI18n.test.ts
