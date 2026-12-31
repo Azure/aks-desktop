@@ -75,6 +75,8 @@ The current stack is pinned to Headlamp main, including merged PR #7505, at
 
 | Patch | Upstream source | Carried revision |
 | --- | --- | --- |
+| `9967` | [Product release repository, PR #9967](https://github.com/kubernetes-sigs/headlamp/pull/9967) | Lets a product check its own GitHub releases; locale hunks are adapted to the pin, which predates the sorted catalogs |
+| `9971` | [Command events after the window closes, PR #9971](https://github.com/kubernetes-sigs/headlamp/pull/9971) | Stops commands that outlive the window from blocking quit with an error dialog |
 | `9972` | [Disabled-plugin theme fallback, PR #9972](https://github.com/kubernetes-sigs/headlamp/pull/9972) | Prevents a cached theme from surviving after its plugin is disabled |
 | `9973` | [Desktop coverage declarations, PR #9973](https://github.com/kubernetes-sigs/headlamp/pull/9973) | Keeps the isolated desktop `tsc` check explicit about the CommonJS helper API |
 | `9975` | [Pluginctl install isolation, PR #9975](https://github.com/kubernetes-sigs/headlamp/pull/9975) | Prevents a hoisted parent TypeScript from building the local file dependency |
@@ -89,9 +91,10 @@ generated aggregate, metadata, and integration-test updates.
 
 PR #7505 is now included in the pinned Headlamp main source rather than carried
 as a patch. Refresh the main pin as needed. The remaining patches track the
-Headlamp PRs above and cover host compatibility, app build/typecheck support,
-install isolation, theme behavior, and plugin translations. Remove each patch after its
-upstream PR merges and the pinned source advances past that merge.
+Headlamp PRs above and cover update checks, command events, host compatibility,
+app build/typecheck support, install isolation, theme behavior, and plugin
+translations. Remove each patch after its upstream PR merges and the pinned
+source advances past that merge.
 
 Do not assign local pseudo-numbers to Headlamp changes. Open an upstream
 Headlamp PR first, name the carried file after that PR number, and list the PR

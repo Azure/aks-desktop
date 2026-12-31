@@ -171,6 +171,7 @@ async function launch() {
     XDG_CONFIG_HOME: profile,
     AZURE_CONFIG_DIR: path.join(profile, "azure"),
     AZURE_CORE_COLLECT_TELEMETRY: "0",
+    HEADLAMP_CHECK_FOR_UPDATES: "false",
     KUBECONFIG: path.join(profile, "config"),
     LANG: "en_US.UTF-8",
   };

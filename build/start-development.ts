@@ -37,6 +37,9 @@ export function developmentEnvironment(
   env: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
   return {
+    // The development app reports Headlamp's version, so it can't be compared
+    // with AKS desktop releases.
+    HEADLAMP_CHECK_FOR_UPDATES: 'false',
     ...env,
     ELECTRON_START_URL: `http://localhost:${frontendPort}`,
     HEADLAMP_FRONTEND_PORT: String(frontendPort),

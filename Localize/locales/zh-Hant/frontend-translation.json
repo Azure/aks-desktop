@@ -1386,5 +1386,6 @@
   "Extended Resource Capacity": "",
   "Multiple Allocations": "",
   "Node Resources": "",
-  "Skipped Node Operations": ""
+  "Skipped Node Operations": "",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": ""
 }

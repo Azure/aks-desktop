@@ -182,6 +182,7 @@
       "appId": "com.microsoft.aksdesktop",
       "artifactName": "aks-desktop-${version}-${os}-${arch}.${ext}",
       "trayIcon": "assets/aks-desktop-tray.png",
+      "releaseRepository": "Azure/aks-desktop",
       "errorReporting": {
         "githubIssueUrl": "https://github.com/Azure/aks-desktop/issues/new?labels=bug",
         "buttonLabel": "Contact us"
@@ -217,7 +218,6 @@
         }
       ]
     },
-    "checkForUpdates": false,
     "legalDocuments": [
       {
         "id": "license",
@@ -999,7 +999,7 @@
   },
   "headlampPatch": {
     "path": "patches/headlamp-source@0.0.0-main.fe28ef0d.patch",
-    "integrity": "sha512-FF5nEiNMYNDNv1PBtVNJ8AbmCSGFUkU4YQKxwNnqE1fFksNlq1Oz7xbhaHgnrImucdnkHyJdesVVU76shqPGuQ=="
+    "integrity": "sha512-mVVN07suggAwYCgoSsicqpL8GylIerzYJFvWYZ2MZ0jYPQ49jFJJlSfytdRCQy3zAo912bz/3aBHiwVW+XfCGA=="
   },
   "lint-staged": {
     "plugins/aks-desktop/**/*.{js,jsx,ts,tsx}": [
