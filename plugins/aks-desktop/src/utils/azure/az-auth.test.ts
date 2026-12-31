@@ -2,12 +2,22 @@
 // Licensed under the Apache 2.0.
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { LOGIN_POLL_INTERVAL_MS } from '../constants/timing';
+import { LOGIN_POLL_INTERVAL_MS, LOGIN_TIMEOUT_MS } from '../constants/timing';
+import { createAzureAuthLiveStorage } from '../test/azureAuthLiveTestUtils';
 
 const mocks = vi.hoisted(() => ({
   isAzCliLoggedIn: vi.fn(),
+  getNativeAccount: vi.fn(),
+  getNativeAuthGeneration: vi.fn(),
+  getNativeLoginError: vi.fn(),
+  getNativeSubscriptionTenant: vi.fn(),
+  hasNativeSession: vi.fn(),
+  initiateNativeLogin: vi.fn(),
+  isAzureExplicitlySignedOut: vi.fn(),
+  invalidateSubscriptionCredentials: vi.fn(),
   needsRelogin: vi.fn(),
   runCommandAsync: vi.fn(),
+  synchronizeNativeLogin: vi.fn(),
 }));
 
 vi.mock('./az-cli-core', () => ({
@@ -19,6 +29,7 @@ vi.mock('./az-cli-core', () => ({
     output.includes('command not found') || output.includes('Azure CLI (az) command not found'),
   isValidGuid: (value: string) => /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value),
   needsRelogin: mocks.needsRelogin,
+  registerNativeSubscriptionTenantLookup: vi.fn(),
   runCommandAsync: mocks.runCommandAsync,
 }));
 
@@ -27,8 +38,53 @@ vi.mock('./az-cli-path', () => ({
   getInstallationInstructions: () => 'Install Azure CLI.',
 }));
 
-import { getLoginStatus, initiateLogin, login, monitorLoginStatus } from './az-auth';
+vi.mock('./az-token', async importOriginal => {
+  const actual = await importOriginal<typeof import('./az-token')>();
+  return {
+    ...actual,
+    getNativeSubscriptionTenant: mocks.getNativeSubscriptionTenant,
+    invalidateAzureSubscriptionCredentials: mocks.invalidateSubscriptionCredentials,
+  };
+});
+
+vi.mock('./native-auth', () => ({
+  getNativeAccount: mocks.getNativeAccount,
+  getNativeAuthGeneration: mocks.getNativeAuthGeneration,
+  getNativeLoginError: mocks.getNativeLoginError,
+  updateNativeAccountTenant: vi.fn(() => true),
+  hasNativeSession: mocks.hasNativeSession,
+  initiateNativeLogin: mocks.initiateNativeLogin,
+  isAzureExplicitlySignedOut: mocks.isAzureExplicitlySignedOut,
+  synchronizeNativeLogin: mocks.synchronizeNativeLogin,
+}));
+
+import {
+  getCliLoginStatus,
+  getLoginStatus,
+  getNativeLoginStatus,
+  getSubscriptionLoginStatus,
+  initiateCliLogin,
+  initiateLogin,
+  login,
+  monitorLoginStatus,
+} from './az-auth';
 import { ARM_SCOPE, getSubscriptionCredential } from './az-token';
+
+beforeEach(() => {
+  vi.stubGlobal('localStorage', createAzureAuthLiveStorage());
+  mocks.getNativeAccount.mockReturnValue(undefined);
+  mocks.getNativeAuthGeneration.mockReturnValue(0);
+  mocks.getNativeLoginError.mockReturnValue(undefined);
+  mocks.getNativeSubscriptionTenant.mockReturnValue(undefined);
+  mocks.hasNativeSession.mockReturnValue(false);
+  mocks.isAzureExplicitlySignedOut.mockReturnValue(false);
+  mocks.synchronizeNativeLogin.mockResolvedValue(undefined);
+  mocks.initiateNativeLogin.mockResolvedValue({
+    message: 'Enter code ABCD-EFGH',
+    userCode: 'ABCD-EFGH',
+    verificationUri: 'https://microsoft.com/devicelogin',
+  });
+});
 
 describe('getLoginStatus', () => {
   beforeEach(() => {
@@ -41,6 +97,108 @@ describe('getLoginStatus', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  test('uses the native tenant binding for a requested subscription without Azure CLI', async () => {
+    const selectedSubscription = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const selectedTenant = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+      environmentName: 'AzureCloud',
+    });
+    mocks.getNativeSubscriptionTenant.mockReturnValue(selectedTenant);
+
+    await expect(getLoginStatus(selectedSubscription)).resolves.toEqual({
+      isLoggedIn: true,
+      username: 'native@example.com',
+      tenantId: selectedTenant,
+      subscriptionId: selectedSubscription,
+      environmentName: 'AzureCloud',
+    });
+    expect(mocks.getNativeSubscriptionTenant).toHaveBeenCalledWith(selectedSubscription);
+    expect(mocks.runCommandAsync).not.toHaveBeenCalled();
+  });
+
+  test('returns the selected native account for an omitted subscription', async () => {
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+      environmentName: 'AzureCloud',
+    });
+
+    await expect(getLoginStatus()).resolves.toMatchObject({
+      isLoggedIn: true,
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+    });
+    expect(mocks.getNativeSubscriptionTenant).not.toHaveBeenCalled();
+  });
+
+  test('fails a native scoped read when discovery has no tenant binding', async () => {
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+      environmentName: 'AzureCloud',
+    });
+
+    await expect(getLoginStatus('cccccccc-cccc-cccc-cccc-cccccccccccc')).resolves.toMatchObject({
+      isLoggedIn: false,
+      error: expect.stringContaining('No tenant is known'),
+    });
+  });
+
+  test('prefers a native account that appears while a CLI read is in flight', async () => {
+    let release!: (value: { stdout: string; stderr: string }) => void;
+    mocks.runCommandAsync.mockReturnValue(new Promise(resolve => (release = resolve)));
+    const pending = getLoginStatus();
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeAccount.mockReturnValue({
+      username: 'native@example.com',
+      tenantId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      subscriptionId: '11111111-2222-3333-4444-555555555555',
+      environmentName: 'AzureCloud',
+    });
+    release({ stdout: '', stderr: 'Not logged in' });
+
+    await expect(pending).resolves.toMatchObject({
+      isLoggedIn: true,
+      username: 'native@example.com',
+    });
+  });
+
+  test('returns a native pending error that appears while a CLI read completes', async () => {
+    let release!: (value: { stdout: string; stderr: string }) => void;
+    mocks.runCommandAsync.mockReturnValue(new Promise(resolve => (release = resolve)));
+    const pending = getLoginStatus();
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeLoginError.mockReturnValue('Native login failed');
+    release({ stdout: '', stderr: 'Not logged in' });
+
+    await expect(pending).resolves.toMatchObject({
+      isLoggedIn: false,
+      error: 'Native login failed',
+    });
+  });
+
+  test.each([
+    ['native session', true, false],
+    ['explicit sign-out', false, true],
+  ])('rejects a scoped CLI observation during %s', async (_label, native, signedOut) => {
+    mocks.hasNativeSession.mockReturnValue(native);
+    mocks.isAzureExplicitlySignedOut.mockReturnValue(signedOut);
+
+    await expect(
+      getSubscriptionLoginStatus('cccccccc-cccc-cccc-cccc-cccccccccccc')
+    ).resolves.toMatchObject({ isLoggedIn: false });
+    expect(mocks.runCommandAsync).not.toHaveBeenCalled();
   });
 
   test('returns Azure account details for valid output', async () => {
@@ -98,6 +256,59 @@ describe('getLoginStatus', () => {
       '--subscription',
       'other-subscription',
     ]);
+  });
+
+  test('accepts a verified active CLI identity for a scoped guest tenant', async () => {
+    const subscriptionId = 'cccccccc-dddd-eeee-ffff-000000000001';
+    const guestTenant = 'dddddddd-eeee-ffff-0000-111111111111';
+    localStorage.setItem(
+      'aks-desktop:azure-cli-identity',
+      JSON.stringify({
+        username: 'same@example.com',
+        tenantId: 'home-tenant',
+        environmentName: 'AzureCloud',
+      })
+    );
+    mocks.runCommandAsync.mockImplementation(async (_command, args) => ({
+      stdout: JSON.stringify({
+        id: subscriptionId,
+        tenantId: args.includes('--subscription') ? guestTenant : 'home-tenant',
+        cloudName: 'AzureCloud',
+        user: { name: 'same@example.com' },
+      }),
+      stderr: '',
+    }));
+
+    await expect(getLoginStatus(subscriptionId)).resolves.toMatchObject({
+      isLoggedIn: true,
+      tenantId: guestTenant,
+      username: 'same@example.com',
+    });
+  });
+
+  test('rejects a persisted active CLI identity when its tenant changes', async () => {
+    localStorage.setItem(
+      'aks-desktop:azure-cli-identity',
+      JSON.stringify({
+        username: 'same@example.com',
+        tenantId: 'home-tenant',
+        environmentName: 'AzureCloud',
+      })
+    );
+    mocks.runCommandAsync.mockResolvedValue({
+      stdout: JSON.stringify({
+        id: 'default-subscription',
+        tenantId: 'guest-tenant',
+        cloudName: 'AzureCloud',
+        user: { name: 'same@example.com' },
+      }),
+      stderr: '',
+    });
+
+    await expect(getLoginStatus()).resolves.toMatchObject({
+      isLoggedIn: false,
+      error: expect.stringContaining('differs'),
+    });
   });
 
   test('selected subscription reads do not replace the observed default account', async () => {
@@ -185,12 +396,12 @@ describe('getLoginStatus', () => {
         account = { ...account, ...update };
         await getLoginStatus();
       }
-      expect(changed).toHaveBeenCalledTimes(4);
+      expect(changed).toHaveBeenCalledTimes(3);
       mocks.runCommandAsync.mockResolvedValue({ stdout: '', stderr: '' });
       await getLoginStatus();
-      expect(changed).toHaveBeenCalledTimes(5);
+      expect(changed).toHaveBeenCalledTimes(4);
       await getLoginStatus();
-      expect(changed).toHaveBeenCalledTimes(5);
+      expect(changed).toHaveBeenCalledTimes(4);
       expect(loginEvent).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener('azure-account-change', changed);
@@ -208,6 +419,176 @@ describe('getLoginStatus', () => {
       error: 'Azure CLI could not be started.\n\nInstall Azure CLI.',
       isLoggedIn: false,
     });
+  });
+
+  test('reports a native authentication failure without invoking Azure CLI', async () => {
+    mocks.hasNativeSession.mockReturnValue(true);
+    mocks.getNativeLoginError.mockReturnValue('Device authorization was declined');
+
+    await expect(getLoginStatus()).resolves.toEqual({
+      error: 'Device authorization was declined',
+      isLoggedIn: false,
+      needsRelogin: false,
+    });
+
+    expect(mocks.runCommandAsync).not.toHaveBeenCalled();
+  });
+
+  test('does not silently reuse the CLI account after explicit sign-out', async () => {
+    mocks.isAzureExplicitlySignedOut.mockReturnValue(true);
+    await expect(getLoginStatus()).resolves.toEqual({
+      isLoggedIn: false,
+      error: 'Not logged in',
+    });
+    expect(mocks.runCommandAsync).not.toHaveBeenCalled();
+  });
+
+  test('does not publish an in-flight CLI account read after sign-out', async () => {
+    let resolve!: (value: { stdout: string; stderr: string }) => void;
+    mocks.runCommandAsync.mockReturnValue(new Promise(r => (resolve = r)));
+    const pending = getLoginStatus();
+    mocks.isAzureExplicitlySignedOut.mockReturnValue(true);
+    resolve({ stdout: '{"id":"cli","tenantId":"tenant"}', stderr: '' });
+    await expect(pending).resolves.toEqual({ isLoggedIn: false, error: 'Not logged in' });
+  });
+
+  test('reads a requested CLI subscription without changing the active account', async () => {
+    mocks.runCommandAsync.mockResolvedValue({
+      stdout: JSON.stringify({
+        id: '00000000-0000-0000-0000-000000000003',
+        tenantId: '00000000-0000-0000-0000-000000000006',
+        user: { name: 'user@example.com' },
+      }),
+      stderr: '',
+    });
+
+    await expect(
+      getSubscriptionLoginStatus('00000000-0000-0000-0000-000000000003')
+    ).resolves.toEqual({
+      isLoggedIn: true,
+      subscriptionId: '00000000-0000-0000-0000-000000000003',
+      tenantId: '00000000-0000-0000-0000-000000000006',
+      username: 'user@example.com',
+    });
+    expect(mocks.runCommandAsync).toHaveBeenCalledWith('az', [
+      'account',
+      'show',
+      '-o',
+      'json',
+      '--subscription',
+      '00000000-0000-0000-0000-000000000003',
+    ]);
+  });
+
+  test('returns the newest observation for overlapping reads of the same subscription', async () => {
+    let releaseOlder!: (value: { stdout: string; stderr: string }) => void;
+    const subscription = '00000000-0000-0000-0000-000000000003';
+    mocks.runCommandAsync
+      .mockReturnValueOnce(new Promise(resolve => (releaseOlder = resolve)))
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          id: subscription,
+          tenantId: 'new-tenant',
+          user: { name: 'new-user@example.test' },
+        }),
+        stderr: '',
+      });
+    const older = getSubscriptionLoginStatus(subscription);
+    const newer = await getSubscriptionLoginStatus(subscription);
+    releaseOlder({
+      stdout: JSON.stringify({
+        id: subscription,
+        tenantId: 'old-tenant',
+        user: { name: 'old-user@example.test' },
+      }),
+      stderr: '',
+    });
+    await expect(older).resolves.toEqual(newer);
+  });
+
+  test('notifies tenant-bound consumers only when an established CLI tenant changes', async () => {
+    const subscription = '00000000-0000-0000-0000-000000000099';
+    const changed = vi.fn();
+    window.addEventListener('azure-subscription-tenant-change', changed);
+    const account = {
+      id: subscription,
+      tenantId: 'tenant-a',
+      user: { name: 'user@example.test' },
+    };
+    mocks.runCommandAsync.mockImplementation(async () => ({
+      stdout: JSON.stringify(account),
+      stderr: '',
+    }));
+    try {
+      await getSubscriptionLoginStatus(subscription);
+      await getSubscriptionLoginStatus(subscription.toUpperCase());
+      expect(changed).not.toHaveBeenCalled();
+      account.tenantId = 'tenant-b';
+      await getSubscriptionLoginStatus(subscription);
+      expect(changed).toHaveBeenCalledOnce();
+      expect(changed.mock.calls[0][0].detail).toEqual({ subscriptionIds: [subscription] });
+      await getSubscriptionLoginStatus(subscription);
+      expect(changed).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener('azure-subscription-tenant-change', changed);
+    }
+  });
+
+  test('does not emit account changes for an initial scoped observation', async () => {
+    const subscription = '00000000-0000-0000-0000-000000000097';
+    const changed = vi.fn();
+    window.addEventListener('azure-account-change', changed);
+    mocks.runCommandAsync.mockResolvedValue({
+      stdout: JSON.stringify({
+        id: subscription,
+        tenantId: 'tenant-a',
+        user: { name: 'user@example.test' },
+      }),
+      stderr: '',
+    });
+    try {
+      await getSubscriptionLoginStatus(subscription);
+      await getSubscriptionLoginStatus(subscription);
+      expect(changed).not.toHaveBeenCalled();
+      expect(mocks.invalidateSubscriptionCredentials).toHaveBeenCalledOnce();
+      expect(mocks.invalidateSubscriptionCredentials).toHaveBeenCalledWith([subscription]);
+    } finally {
+      window.removeEventListener('azure-account-change', changed);
+    }
+  });
+
+  test('preserves the last successful subscription tenant across a failed account read', async () => {
+    const subscription = '00000000-0000-0000-0000-000000000098';
+    const changed = vi.fn();
+    window.addEventListener('azure-subscription-tenant-change', changed);
+    mocks.runCommandAsync
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          id: subscription,
+          tenantId: 'tenant-a',
+          user: { name: 'user@example.test' },
+        }),
+        stderr: '',
+      })
+      .mockResolvedValueOnce({ stdout: '', stderr: 'ERROR: Please run az login' })
+      .mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          id: subscription,
+          tenantId: 'tenant-b',
+          user: { name: 'user@example.test' },
+        }),
+        stderr: '',
+      });
+    try {
+      await getSubscriptionLoginStatus(subscription);
+      await getSubscriptionLoginStatus(subscription);
+      expect(changed).not.toHaveBeenCalled();
+      await getSubscriptionLoginStatus(subscription);
+      expect(changed).toHaveBeenCalledOnce();
+      expect(changed.mock.calls[0][0].detail).toEqual({ subscriptionIds: [subscription] });
+    } finally {
+      window.removeEventListener('azure-subscription-tenant-change', changed);
+    }
   });
 
   test.each([
@@ -323,14 +704,17 @@ describe('getLoginStatus', () => {
     });
   });
 
-  test.each(['{}', '[]', '"unexpected"'])('rejects an invalid account shape: %s', async stdout => {
-    mocks.runCommandAsync.mockResolvedValue({ stdout, stderr: '' });
+  test.each(['{}', '[]', '"unexpected"', '{"id":"sub","tenantId":"tenant","user":{"name":42}}'])(
+    'rejects an invalid account shape: %s',
+    async stdout => {
+      mocks.runCommandAsync.mockResolvedValue({ stdout, stderr: '' });
 
-    await expect(getLoginStatus()).resolves.toEqual({
-      error: 'Failed to parse account information',
-      isLoggedIn: false,
-    });
-  });
+      await expect(getLoginStatus()).resolves.toEqual({
+        error: 'Failed to parse account information',
+        isLoggedIn: false,
+      });
+    }
+  );
 
   test('invalidates only the selected subscription on scoped identity changes and stays in sync with default account switches', async () => {
     const accountChanged = vi.fn();
@@ -397,12 +781,15 @@ describe('getLoginStatus', () => {
 
       // Scoped identity change A -> B invalidates sub-other
       await getLoginStatus('sub-other');
-      expect(accountChanged).not.toHaveBeenCalled();
+      expect(accountChanged).toHaveBeenCalledTimes(1);
+      expect(accountChanged.mock.calls[0][0].detail).toEqual({
+        subscriptionIds: ['sub-other'],
+      });
       expect(subChanged).toHaveBeenCalledTimes(2);
 
       // Default account change resets scoped baseline so switching back to A via scoped lookup invalidates again
       await getLoginStatus();
-      expect(accountChanged).toHaveBeenCalledTimes(1);
+      expect(accountChanged).toHaveBeenCalledTimes(2);
 
       await getLoginStatus('sub-other');
       expect(subChanged).toHaveBeenCalledTimes(4);
@@ -450,7 +837,42 @@ describe('getLoginStatus', () => {
     }
   });
 
-  test('does not emit global azure-account-change on a failed scoped lookup for the observed default subscription', async () => {
+  test('emits filtered account and tenant events for a scoped tenant change', async () => {
+    const accountChanged = vi.fn();
+    const tenantChanged = vi.fn();
+    window.addEventListener('azure-account-change', accountChanged);
+    window.addEventListener('azure-subscription-tenant-change', tenantChanged);
+    const account = (tenantId: string) => ({
+      stdout: JSON.stringify({
+        id: 'scoped-tenant-sub',
+        tenantId,
+        cloudName: 'AzureCloud',
+        user: { name: 'scoped@example.com' },
+      }),
+      stderr: '',
+    });
+    mocks.runCommandAsync
+      .mockResolvedValueOnce(account('tenant-a'))
+      .mockResolvedValueOnce(account('tenant-b'));
+    try {
+      await getLoginStatus('scoped-tenant-sub');
+      await getLoginStatus('scoped-tenant-sub');
+
+      expect(accountChanged).toHaveBeenCalledOnce();
+      expect(accountChanged.mock.calls[0][0].detail).toEqual({
+        subscriptionIds: ['scoped-tenant-sub'],
+      });
+      expect(tenantChanged).toHaveBeenCalledOnce();
+      expect(tenantChanged.mock.calls[0][0].detail).toEqual({
+        subscriptionIds: ['scoped-tenant-sub'],
+      });
+    } finally {
+      window.removeEventListener('azure-account-change', accountChanged);
+      window.removeEventListener('azure-subscription-tenant-change', tenantChanged);
+    }
+  });
+
+  test('does not emit account changes for a transient scoped lookup failure', async () => {
     const accountChanged = vi.fn();
     const subChanged = vi.fn();
     window.addEventListener('azure-account-change', accountChanged);
@@ -476,7 +898,7 @@ describe('getLoginStatus', () => {
 
       const failed = await getLoginStatus('transient-scoped-default-sub');
       expect(failed.isLoggedIn).toBe(false);
-      expect(subChanged).toHaveBeenCalledTimes(1);
+      expect(subChanged).not.toHaveBeenCalled();
       expect(accountChanged).not.toHaveBeenCalled();
 
       // Default identity remains intact, so a matching default read does not emit a change
@@ -1212,6 +1634,10 @@ describe('initiateLogin', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.needsRelogin.mockReturnValue(false);
+    mocks.runCommandAsync.mockResolvedValue({
+      stdout: '{"name":"AzureCloud"}',
+      stderr: '',
+    });
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
@@ -1219,96 +1645,244 @@ describe('initiateLogin', () => {
     vi.restoreAllMocks();
   });
 
-  test('accepts successful login output with warnings', async () => {
+  test('starts native authentication in the selected CLI cloud', async () => {
     mocks.runCommandAsync.mockResolvedValue({
-      stdout: '[{"isDefault":true}]',
-      stderr: 'WARNING: The login output has changed.',
+      stdout: '{"name":"AzureUSGovernment"}',
+      stderr: '',
     });
-
     await expect(initiateLogin()).resolves.toEqual({
       success: true,
-      message: 'Login process initiated. Please complete authentication in your browser.',
+      message: 'Enter code ABCD-EFGH',
+      userCode: 'ABCD-EFGH',
     });
+    expect(mocks.initiateNativeLogin).toHaveBeenCalledWith(undefined, 'AzureUSGovernment');
+    expect(mocks.runCommandAsync).toHaveBeenCalledWith('az', ['cloud', 'show', '--output', 'json']);
   });
 
-  test('accepts usable login output with a tenant-specific error', async () => {
-    mocks.runCommandAsync.mockResolvedValue({
-      stdout: '[{"isDefault":true}]',
-      stderr: "ERROR: Failed to authenticate tenant 'unavailable-tenant'.",
-    });
-
-    await expect(initiateLogin()).resolves.toMatchObject({ success: true });
+  test('uses public cloud when CLI is unavailable', async () => {
+    mocks.runCommandAsync.mockResolvedValue({ stdout: '', stderr: 'az: command not found' });
+    expect(await initiateLogin()).toMatchObject({ success: true });
+    expect(mocks.initiateNativeLogin).toHaveBeenCalledWith(undefined, 'AzureCloud');
   });
 
-  test.each([
-    'ERROR: The user canceled the authentication',
-    'Command exited with code 1',
-    'Command exited with code null',
-    'Command execution error: bridge disconnected',
-    'Failed to execute command: bridge not ready',
-    'pluginRunCommand is not available.',
-  ])('reports a command failure immediately: %s', async stderr => {
-    mocks.runCommandAsync.mockResolvedValue({ stdout: '', stderr });
-
-    await expect(initiateLogin()).resolves.toEqual({
-      success: false,
-      message: `Failed to initiate login: ${stderr}`,
-    });
+  test('uses an explicitly selected native cloud without querying the CLI', async () => {
+    expect(await initiateLogin(undefined, 'AzureChinaCloud')).toMatchObject({ success: true });
+    expect(mocks.runCommandAsync).not.toHaveBeenCalled();
+    expect(mocks.initiateNativeLogin).toHaveBeenCalledWith(undefined, 'AzureChinaCloud');
   });
 
-  test('trims command failure output before displaying it', async () => {
-    mocks.runCommandAsync.mockResolvedValue({
-      stdout: '',
-      stderr: '  Command execution error: bridge disconnected\n',
-    });
-
-    await expect(initiateLogin()).resolves.toEqual({
-      success: false,
-      message: 'Failed to initiate login: Command execution error: bridge disconnected',
-    });
+  test('does not silently select public cloud when CLI cloud cannot be read', async () => {
+    mocks.runCommandAsync.mockResolvedValue({ stdout: '', stderr: 'ERROR: invalid configuration' });
+    expect(await initiateLogin()).toMatchObject({ success: false });
+    expect(mocks.initiateNativeLogin).not.toHaveBeenCalled();
   });
 
-  test('does not treat whitespace stdout as a successful command', async () => {
-    mocks.runCommandAsync.mockResolvedValue({
-      stdout: ' \n',
-      stderr: 'Command exited with code 1',
-    });
-
-    await expect(initiateLogin()).resolves.toEqual({
-      success: false,
-      message: 'Failed to initiate login: Command exited with code 1',
-    });
+  test('does not start native login after cancellation during cloud discovery', async () => {
+    const controller = new AbortController();
+    mocks.runCommandAsync.mockReturnValue(new Promise(() => {}));
+    const attempt = initiateLogin(controller.signal);
+    controller.abort();
+    expect(await attempt).toMatchObject({ success: false });
+    expect(mocks.runCommandAsync).toHaveBeenCalledWith(
+      'az',
+      ['cloud', 'show', '--output', 'json'],
+      controller.signal
+    );
+    expect(mocks.initiateNativeLogin).not.toHaveBeenCalled();
   });
 
-  test('preserves Azure CLI installation guidance for ENOENT', async () => {
-    mocks.runCommandAsync.mockResolvedValue({
-      stdout: '',
-      stderr: 'Command execution error: spawn az ENOENT',
+  describe('complementary CLI login', () => {
+    beforeEach(() => {
+      vi.clearAllMocks();
     });
 
-    const result = await initiateLogin();
+    test('runs browser login in the selected cloud and verifies the CLI account', async () => {
+      mocks.getNativeAccount.mockReturnValue({
+        tenantId: 'tenant',
+        subscriptionId: 'native',
+        username: 'USER@example.com',
+        environmentName: 'AzureUSGovernment',
+      });
+      mocks.runCommandAsync
+        .mockResolvedValueOnce({ stdout: '[{"id":"cli"}]', stderr: '' })
+        .mockResolvedValueOnce({
+          stdout:
+            '{"id":"active","tenantId":"tenant","cloudName":"AzureUSGovernment","user":{"name":"user@example.com"}}',
+          stderr: '',
+        })
+        .mockResolvedValueOnce({
+          stdout:
+            '{"id":"native","tenantId":"tenant","cloudName":"AzureUSGovernment","user":{"name":"user@example.com"}}',
+          stderr: '',
+        });
+      expect(await initiateCliLogin()).toEqual({
+        success: true,
+        message: 'Azure CLI sign-in successful.',
+        account: {
+          username: 'user@example.com',
+          tenantId: 'tenant',
+          environmentName: 'AzureUSGovernment',
+        },
+      });
+      expect(mocks.runCommandAsync).toHaveBeenNthCalledWith(
+        1,
+        'az',
+        ['login', '--output', 'json'],
+        expect.any(AbortSignal)
+      );
+      expect(mocks.runCommandAsync).toHaveBeenNthCalledWith(2, 'az', [
+        'account',
+        'show',
+        '-o',
+        'json',
+      ]);
+      expect(mocks.runCommandAsync).toHaveBeenNthCalledWith(3, 'az', [
+        'account',
+        'show',
+        '-o',
+        'json',
+        '--subscription',
+        'native',
+      ]);
+    });
 
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('Azure CLI could not be started.');
-    expect(result.message).toContain('Install Azure CLI.');
-  });
+    test.each([
+      { stdout: '', stderr: 'ERROR: authentication failed' },
+      { stdout: '', stderr: 'az: command not found' },
+      { stdout: '[]', stderr: '' },
+      { stdout: '', stderr: '' },
+    ])('reports CLI login failures: %j', async output => {
+      mocks.runCommandAsync.mockResolvedValue(output);
+      expect((await initiateCliLogin()).success).toBe(false);
+      expect(mocks.runCommandAsync).toHaveBeenCalledOnce();
+    });
 
-  test('preserves Azure CLI installation guidance for a thrown ENOENT error', async () => {
-    mocks.runCommandAsync.mockRejectedValue(new Error('spawn az ENOENT'));
+    test('does not report success when the CLI account lookup fails', async () => {
+      mocks.runCommandAsync
+        .mockResolvedValueOnce({ stdout: '[{"id":"cli"}]', stderr: '' })
+        .mockResolvedValueOnce({ stdout: '', stderr: 'ERROR: Please run az login' });
+      expect(await initiateCliLogin()).toMatchObject({ success: false });
+    });
 
-    const result = await initiateLogin();
+    test.each([
+      { username: 'other@example.com', tenantId: 'tenant', cloudName: 'AzureCloud' },
+      { username: 'user@example.com', tenantId: 'other', cloudName: 'AzureCloud' },
+      { username: 'user@example.com', tenantId: 'tenant', cloudName: 'AzureChinaCloud' },
+      { username: undefined, tenantId: 'tenant', cloudName: 'AzureCloud' },
+    ])('rejects a mismatched or unverifiable CLI identity: %j', async account => {
+      mocks.getNativeAccount.mockReturnValue({
+        tenantId: 'tenant',
+        subscriptionId: 'native',
+        username: 'user@example.com',
+        environmentName: 'AzureCloud',
+      });
+      mocks.runCommandAsync
+        .mockResolvedValueOnce({ stdout: '[{"id":"cli"}]', stderr: '' })
+        .mockResolvedValueOnce({
+          stdout:
+            '{"id":"active","tenantId":"tenant","cloudName":"AzureCloud","user":{"name":"user@example.com"}}',
+          stderr: '',
+        })
+        .mockResolvedValueOnce({
+          stdout: JSON.stringify({
+            id: 'native',
+            tenantId: account.tenantId,
+            cloudName: account.cloudName,
+            user: { name: account.username },
+          }),
+          stderr: '',
+        });
+      expect(await initiateCliLogin()).toMatchObject({ success: false });
+    });
 
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('Azure CLI could not be started.');
-    expect(result.message).toContain('Install Azure CLI.');
+    test('rejects a different active unscoped CLI account', async () => {
+      mocks.getNativeAccount.mockReturnValue({
+        tenantId: 'tenant',
+        subscriptionId: 'native',
+        username: 'user@example.com',
+        environmentName: 'AzureCloud',
+      });
+      mocks.runCommandAsync
+        .mockResolvedValueOnce({ stdout: '[{"id":"cli"}]', stderr: '' })
+        .mockResolvedValueOnce({
+          stdout:
+            '{"id":"active","tenantId":"tenant","cloudName":"AzureCloud","user":{"name":"other@example.com"}}',
+          stderr: '',
+        })
+        .mockResolvedValueOnce({
+          stdout:
+            '{"id":"native","tenantId":"tenant","cloudName":"AzureCloud","user":{"name":"user@example.com"}}',
+          stderr: '',
+        });
+
+      expect(await initiateCliLogin()).toMatchObject({ success: false });
+    });
+
+    test('supersedes a cancelled in-flight login so retry starts a new browser login', async () => {
+      let resolveFirst!: (value: { stdout: string; stderr: string }) => void;
+      mocks.runCommandAsync
+        .mockReturnValueOnce(new Promise(resolve => (resolveFirst = resolve)))
+        .mockResolvedValueOnce({ stdout: '[{"id":"second"}]', stderr: '' })
+        .mockResolvedValueOnce({
+          stdout:
+            '{"id":"active","tenantId":"tenant","cloudName":"AzureCloud","user":{"name":"user@example.com"}}',
+          stderr: '',
+        });
+      const controller = new AbortController();
+      const first = initiateCliLogin(controller.signal);
+      controller.abort(new Error('abandoned'));
+
+      const second = initiateCliLogin(new AbortController().signal);
+      resolveFirst({ stdout: '', stderr: 'ERROR: stale login' });
+      await vi.waitFor(() => expect(mocks.runCommandAsync).toHaveBeenCalledTimes(3));
+      expect(await second).toMatchObject({ success: true });
+      expect(await first).toMatchObject({ success: false });
+    });
+
+    test('rejects an already-cancelled login without superseding the active login', async () => {
+      let resolve!: (value: { stdout: string; stderr: string }) => void;
+      mocks.runCommandAsync.mockReturnValueOnce(new Promise(r => (resolve = r)));
+      const activeController = new AbortController();
+      const active = initiateCliLogin(activeController.signal);
+
+      const cancelled = new AbortController();
+      cancelled.abort(new Error('already cancelled'));
+      await expect(initiateCliLogin(cancelled.signal)).rejects.toThrow('already cancelled');
+      expect(initiateCliLogin(activeController.signal)).toBe(active);
+      expect(mocks.runCommandAsync).toHaveBeenCalledOnce();
+
+      resolve({ stdout: '', stderr: 'ERROR: cancelled' });
+      await expect(active).resolves.toMatchObject({ success: false });
+    });
+
+    test('shares an in-flight CLI login across callers', async () => {
+      let resolve!: (value: { stdout: string; stderr: string }) => void;
+      mocks.runCommandAsync.mockReturnValueOnce(new Promise(r => (resolve = r)));
+      const first = initiateCliLogin();
+      const second = initiateCliLogin();
+      expect(mocks.runCommandAsync).toHaveBeenCalledOnce();
+      resolve({ stdout: '', stderr: 'ERROR: cancelled' });
+      expect(await first).toEqual(await second);
+    });
+
+    test('keeps native status distinct from a CLI account', async () => {
+      mocks.getNativeAccount.mockReturnValue(undefined);
+      mocks.getNativeLoginError.mockReturnValue(undefined);
+      mocks.runCommandAsync.mockResolvedValue({
+        stdout: '{"id":"cli","tenantId":"tenant"}',
+        stderr: '',
+      });
+      expect((await getNativeLoginStatus()).isLoggedIn).toBe(false);
+      expect((await getCliLoginStatus()).isLoggedIn).toBe(true);
+    });
   });
 
   test('reports thrown login errors', async () => {
-    mocks.runCommandAsync.mockRejectedValue(new Error('bridge failed'));
+    mocks.initiateNativeLogin.mockRejectedValue(new Error('identity service failed'));
 
     await expect(initiateLogin()).resolves.toEqual({
       success: false,
-      message: 'Failed to initiate login: bridge failed',
+      message: 'Failed to initiate login: identity service failed',
     });
   });
 });
@@ -1424,72 +1998,100 @@ describe('login', () => {
     vi.useRealTimers();
   });
 
-  test('returns immediately for an existing Azure CLI session', async () => {
-    mocks.isAzCliLoggedIn.mockResolvedValue(true);
+  test('returns immediately for an existing session', async () => {
+    mocks.getNativeAccount.mockReturnValue({
+      tenantId: 'tenant-id',
+      subscriptionId: 'subscription-id',
+      environmentName: 'AzureCloud',
+    });
 
     await expect(login()).resolves.toBe(true);
-    expect(mocks.runCommandAsync).not.toHaveBeenCalled();
+    expect(mocks.initiateNativeLogin).not.toHaveBeenCalled();
+  });
+
+  test('does not treat an existing CLI account as a native login', async () => {
+    mocks.getNativeAccount.mockReturnValue(undefined);
+    mocks.runCommandAsync.mockResolvedValue({
+      stdout: '{"name":"AzureCloud"}',
+      stderr: '',
+    });
+    mocks.initiateNativeLogin.mockRejectedValue(new Error('login failed'));
+
+    await expect(login()).resolves.toBe(false);
+    expect(mocks.initiateNativeLogin).toHaveBeenCalledOnce();
+    expect(mocks.runCommandAsync).toHaveBeenCalledWith(
+      'az',
+      ['cloud', 'show', '--output', 'json'],
+      expect.any(AbortSignal)
+    );
   });
 
   test('returns false when login initiation fails', async () => {
-    mocks.isAzCliLoggedIn.mockResolvedValue(false);
-    mocks.runCommandAsync.mockResolvedValue({
-      stdout: '',
-      stderr: 'Command exited with code 1',
-    });
+    mocks.runCommandAsync.mockResolvedValue({ stdout: '{"name":"AzureCloud"}', stderr: '' });
+    mocks.initiateNativeLogin.mockRejectedValue(new Error('login failed'));
 
     await expect(login()).resolves.toBe(false);
   });
 
-  test('polls until Azure CLI reports a session', async () => {
-    mocks.isAzCliLoggedIn
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
-    mocks.runCommandAsync.mockResolvedValue({ stdout: '[{"isDefault":true}]', stderr: '' });
+  test('polls until native authentication reports a session', async () => {
+    mocks.runCommandAsync.mockResolvedValue({ stdout: '{"name":"AzureCloud"}', stderr: '' });
+    const onLoginPrompt = vi.fn();
+    mocks.getNativeAccount
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(undefined)
+      .mockReturnValue({
+        tenantId: 'tenant-id',
+        subscriptionId: 'subscription-id',
+        environmentName: 'AzureCloud',
+      });
+    mocks.hasNativeSession.mockReturnValueOnce(false).mockReturnValue(true);
 
-    const result = login();
+    const result = login(LOGIN_TIMEOUT_MS, onLoginPrompt);
     await vi.advanceTimersByTimeAsync(LOGIN_POLL_INTERVAL_MS);
 
     await expect(result).resolves.toBe(true);
+    expect(onLoginPrompt).toHaveBeenCalledWith({
+      success: true,
+      message: 'Enter code ABCD-EFGH',
+      userCode: 'ABCD-EFGH',
+    });
   });
 
-  test('returns false after the login timeout', async () => {
-    mocks.isAzCliLoggedIn.mockResolvedValue(false);
-    mocks.runCommandAsync.mockResolvedValue({ stdout: '[{"isDefault":true}]', stderr: '' });
+  test('does not poll an undisplayable device-code login without a prompt handler', async () => {
+    mocks.runCommandAsync.mockResolvedValue({ stdout: '{"name":"AzureCloud"}', stderr: '' });
 
-    const result = login(1);
-    await vi.advanceTimersByTimeAsync(LOGIN_POLL_INTERVAL_MS);
+    await expect(login()).resolves.toBe(false);
+    expect(mocks.initiateNativeLogin).toHaveBeenCalledOnce();
+  });
+
+  test('cancels a login when the prompt handler fails', async () => {
+    mocks.runCommandAsync.mockResolvedValue({ stdout: '{"name":"AzureCloud"}', stderr: '' });
+
+    await expect(
+      login(LOGIN_TIMEOUT_MS, () => {
+        throw new Error('prompt unavailable');
+      })
+    ).resolves.toBe(false);
+  });
+
+  test('times out when the native status check remains pending during polling', async () => {
+    mocks.runCommandAsync.mockResolvedValue({ stdout: '{"name":"AzureCloud"}', stderr: '' });
+    mocks.hasNativeSession.mockReturnValueOnce(false).mockReturnValue(true);
+    mocks.synchronizeNativeLogin.mockReturnValue(new Promise(() => {}));
+
+    const result = login(10, vi.fn());
+    await vi.advanceTimersByTimeAsync(10);
 
     await expect(result).resolves.toBe(false);
   });
 
-  test('returns false when an Azure CLI status check hangs past the timeout', async () => {
-    mocks.isAzCliLoggedIn.mockReturnValue(new Promise(() => {}));
+  test('returns false after the login timeout', async () => {
+    mocks.runCommandAsync.mockResolvedValue({ stdout: '{"name":"AzureCloud"}', stderr: '' });
+    mocks.hasNativeSession.mockReturnValueOnce(false).mockReturnValue(true);
 
-    const result = login(1_000);
-    await vi.advanceTimersByTimeAsync(1_000);
+    const result = login(1, vi.fn());
+    await vi.advanceTimersByTimeAsync(1);
 
-    await expect(Promise.race([result, Promise.resolve('pending')])).resolves.toBe(false);
-  });
-
-  test('returns false when Azure CLI login initiation hangs past the timeout', async () => {
-    mocks.isAzCliLoggedIn.mockResolvedValue(false);
-    mocks.runCommandAsync.mockReturnValue(new Promise(() => {}));
-
-    const result = login(1_000);
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    await expect(Promise.race([result, Promise.resolve('pending')])).resolves.toBe(false);
-  });
-
-  test('returns false when the post-login status check hangs past the timeout', async () => {
-    mocks.isAzCliLoggedIn.mockResolvedValueOnce(false).mockReturnValueOnce(new Promise(() => {}));
-    mocks.runCommandAsync.mockResolvedValue({ stdout: '[{"isDefault":true}]', stderr: '' });
-
-    const result = login(1_000);
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    await expect(Promise.race([result, Promise.resolve('pending')])).resolves.toBe(false);
+    await expect(result).resolves.toBe(false);
   });
 });

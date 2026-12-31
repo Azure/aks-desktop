@@ -386,6 +386,13 @@
           {
             "tool": "az",
             "args": [
+              "version"
+            ],
+            "allowTrailingArgs": true
+          },
+          {
+            "tool": "az",
+            "args": [
               "login"
             ],
             "allowTrailingArgs": true
@@ -394,13 +401,6 @@
             "tool": "az",
             "args": [
               "logout"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
-            "tool": "az",
-            "args": [
-              "aks"
             ],
             "allowTrailingArgs": true
           },
@@ -448,6 +448,13 @@
           {
             "tool": "az",
             "args": [
+              "version"
+            ],
+            "allowTrailingArgs": true
+          },
+          {
+            "tool": "az",
+            "args": [
               "account"
             ],
             "allowTrailingArgs": true
@@ -457,20 +464,6 @@
             "args": [
               "cloud",
               "show"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
-            "tool": "az",
-            "args": [
-              "aks"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
-            "tool": "az",
-            "args": [
-              "identity"
             ],
             "allowTrailingArgs": true
           },
@@ -563,6 +556,13 @@
           {
             "tool": "az",
             "args": [
+              "version"
+            ],
+            "allowTrailingArgs": true
+          },
+          {
+            "tool": "az",
+            "args": [
               "login"
             ],
             "allowTrailingArgs": true
@@ -571,13 +571,6 @@
             "tool": "az",
             "args": [
               "logout"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
-            "tool": "az",
-            "args": [
-              "aks"
             ],
             "allowTrailingArgs": true
           },
@@ -625,6 +618,13 @@
           {
             "tool": "az",
             "args": [
+              "version"
+            ],
+            "allowTrailingArgs": true
+          },
+          {
+            "tool": "az",
+            "args": [
               "account"
             ],
             "allowTrailingArgs": true
@@ -634,20 +634,6 @@
             "args": [
               "cloud",
               "show"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
-            "tool": "az",
-            "args": [
-              "aks"
-            ],
-            "allowTrailingArgs": true
-          },
-          {
-            "tool": "az",
-            "args": [
-              "identity"
             ],
             "allowTrailingArgs": true
           },

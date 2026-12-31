@@ -4,6 +4,7 @@
 /** Shared observation lifecycle and account-change arbitration for Azure CLI login reads. */
 
 import type { AzureLoginStatus } from './az-auth';
+import { AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT } from './az-token';
 
 const PEER_OBSERVATION_TIMEOUT_MS = 30_000;
 
@@ -12,6 +13,7 @@ let observedDefaultSubscription: string | undefined;
 let defaultAccountGeneration = 0;
 let latestAccountObservation: Promise<AzureLoginStatus> | undefined;
 const observedSubscriptionAccounts = new Map<string, string>();
+const observedSubscriptionTenants = new Map<string, string>();
 const scopedSubscriptionGenerations = new Map<string, number>();
 const latestSubscriptionObservations = new Map<string, Promise<AzureLoginStatus>>();
 const retiredObservations = new WeakSet<Promise<AzureLoginStatus>>();
@@ -32,16 +34,30 @@ function abortError(signal: AbortSignal): Error {
 export function accountIdentityKey(status: AzureLoginStatus): string {
   return JSON.stringify([
     status.isLoggedIn,
-    status.username,
-    status.tenantId,
-    status.subscriptionId?.toLowerCase(),
-    status.environmentName,
+    status.username?.toLowerCase(),
+    status.tenantId?.toLowerCase(),
+    status.environmentName?.toLowerCase(),
   ]);
 }
 
-function notifyAccountChange() {
+function isIdentityObservation(status: AzureLoginStatus): boolean {
+  return (
+    status.isLoggedIn ||
+    status.error === undefined ||
+    status.error === 'Not logged in' ||
+    status.needsRelogin === true ||
+    status.error.startsWith('Azure CLI active account differs')
+  );
+}
+
+function notifyAccountChange(subscriptionIds?: string[]) {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('azure-account-change'));
+    window.dispatchEvent(
+      new CustomEvent(
+        'azure-account-change',
+        subscriptionIds ? { detail: { subscriptionIds } } : undefined
+      )
+    );
   }
 }
 
@@ -50,6 +66,16 @@ function notifySubscriptionAccountChange(subscriptionId: string) {
     window.dispatchEvent(
       new CustomEvent('azure-subscription-account-change', {
         detail: { subscriptionId: subscriptionId.toLowerCase() },
+      })
+    );
+  }
+}
+
+function notifySubscriptionTenantChange(subscriptionIds: string[]) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT, {
+        detail: { subscriptionIds },
       })
     );
   }
@@ -158,14 +184,34 @@ function publishScopedStatus(
   subscriptionId: string,
   status: AzureLoginStatus
 ) {
+  if (!isIdentityObservation(status)) return;
   const resolvedKey = (status.subscriptionId ?? subscriptionId).toLowerCase();
   const identity = accountIdentityKey(status);
   const previous =
     observedSubscriptionAccounts.get(resolvedKey) ?? observedSubscriptionAccounts.get(selectorKey);
+  const previousTenant =
+    observedSubscriptionTenants.get(resolvedKey) ?? observedSubscriptionTenants.get(selectorKey);
+  const nextTenant = status.isLoggedIn ? status.tenantId?.toLowerCase() : previousTenant;
   const isObservedDefault =
     observedDefaultSubscription !== undefined &&
     (resolvedKey === observedDefaultSubscription || selectorKey === observedDefaultSubscription);
+  scopedSubscriptionGenerations.set(
+    resolvedKey,
+    (scopedSubscriptionGenerations.get(resolvedKey) ?? 0) + 1
+  );
   observedSubscriptionAccounts.set(resolvedKey, identity);
+  if (nextTenant) {
+    observedSubscriptionTenants.set(resolvedKey, nextTenant);
+    if (resolvedKey !== selectorKey) observedSubscriptionTenants.set(selectorKey, nextTenant);
+  }
+  if (previous === undefined) {
+    if (resolvedKey !== selectorKey) {
+      observedSubscriptionAccounts.set(selectorKey, identity);
+    }
+    notifySubscriptionAccountChange(selectorKey);
+    if (resolvedKey !== selectorKey) notifySubscriptionAccountChange(resolvedKey);
+    return;
+  }
   if (previous !== identity) {
     if (resolvedKey !== selectorKey) {
       observedSubscriptionAccounts.set(selectorKey, identity);
@@ -177,9 +223,12 @@ function publishScopedStatus(
       observedAccount = identity;
       observedDefaultSubscription = resolvedKey;
       observedSubscriptionAccounts.clear();
+      observedSubscriptionTenants.clear();
       observedSubscriptionAccounts.set(resolvedKey, identity);
+      if (nextTenant) observedSubscriptionTenants.set(resolvedKey, nextTenant);
       if (resolvedKey !== selectorKey) {
         observedSubscriptionAccounts.set(selectorKey, identity);
+        if (nextTenant) observedSubscriptionTenants.set(selectorKey, nextTenant);
       }
     }
     if (resolvedKey !== selectorKey) {
@@ -188,30 +237,62 @@ function publishScopedStatus(
     notifySubscriptionAccountChange(resolvedKey);
     if (shouldNotifyDefault) {
       notifyAccountChange();
+    } else if (previous !== undefined) {
+      const changedSubscriptionIds = [...new Set([selectorKey, resolvedKey])];
+      notifyAccountChange(changedSubscriptionIds);
+      if (
+        previousTenant &&
+        (!status.isLoggedIn || (nextTenant !== undefined && previousTenant !== nextTenant))
+      ) {
+        notifySubscriptionTenantChange(changedSubscriptionIds);
+      }
     }
+  } else if (isObservedDefault) {
+    // The identity is unchanged, but this newer read confirms the default and retires stale
+    // in-flight observations without publishing an external invalidation event.
+    defaultAccountGeneration += 1;
   }
-  scopedSubscriptionGenerations.set(
-    resolvedKey,
-    (scopedSubscriptionGenerations.get(resolvedKey) ?? 0) + 1
-  );
 }
 
 function publishDefaultStatus(status: AzureLoginStatus) {
+  if (!isIdentityObservation(status)) return;
   const identity = accountIdentityKey(status);
   const resolvedKey = status.subscriptionId?.toLowerCase();
+  const previousIdentity = observedAccount;
+  const previousDefault = observedDefaultSubscription;
   defaultAccountGeneration += 1;
-  if (identity !== observedAccount) {
+  if (previousIdentity === undefined) {
+    observedAccount = identity;
+    observedDefaultSubscription = resolvedKey;
+  } else if (identity !== previousIdentity) {
     observedAccount = identity;
     observedDefaultSubscription = resolvedKey;
     observedSubscriptionAccounts.clear();
-    notifyAccountChange();
+    observedSubscriptionTenants.clear();
+  } else if (resolvedKey) {
+    observedDefaultSubscription = resolvedKey;
   }
   if (resolvedKey) {
     const previous = observedSubscriptionAccounts.get(resolvedKey);
     observedSubscriptionAccounts.set(resolvedKey, identity);
-    if (previous !== identity) {
+    const tenantId = status.isLoggedIn ? status.tenantId?.toLowerCase() : undefined;
+    if (tenantId) observedSubscriptionTenants.set(resolvedKey, tenantId);
+    const scopedObservationIsNew = previous === undefined;
+    if (scopedObservationIsNew) {
       notifySubscriptionAccountChange(resolvedKey);
     }
+  }
+  if (previousIdentity !== undefined && identity !== previousIdentity) {
+    notifyAccountChange();
+  } else if (
+    previousIdentity !== undefined &&
+    resolvedKey &&
+    previousDefault !== undefined &&
+    previousDefault !== resolvedKey
+  ) {
+    // A default subscription selection change is scoped to that subscription; it is not an
+    // authentication identity change.
+    return;
   }
 }
 

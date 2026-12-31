@@ -19,15 +19,21 @@ declare const pluginRunCommand: (
  *
  * @param command - The executable to run (e.g. the resolved `az` path).
  * @param args - Command-line arguments.
+ * @param signal - Cancels a cancellable command while retaining the operation until it exits.
  * @returns Always resolves with `{ stdout, stderr }`. On failure, `stdout`
  *          is empty and `stderr` contains the error description.
  */
 export function runCommandAsync(
   command: string,
-  args: string[]
+  args: string[],
+  signal?: AbortSignal
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise(resolve => {
     try {
+      if (signal?.aborted) {
+        resolve({ stdout: '', stderr: signal.reason?.toString() ?? 'Command cancelled' });
+        return;
+      }
       if (typeof pluginRunCommand === 'undefined') {
         resolve({
           stdout: '',
@@ -37,6 +43,11 @@ export function runCommandAsync(
       }
 
       const cmd = pluginRunCommand(command, args, {});
+      const cancel = () => {
+        const cancellable = cmd as typeof cmd & { cancel?: () => void };
+        cancellable.cancel?.();
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
 
       let stdout = '';
       let stderr = '';
@@ -45,6 +56,7 @@ export function runCommandAsync(
       const done = (result: { stdout: string; stderr: string }) => {
         if (!resolved) {
           resolved = true;
+          signal?.removeEventListener('abort', cancel);
           resolve(result);
         }
       };
@@ -53,8 +65,8 @@ export function runCommandAsync(
       cmd.stderr.on('data', (data: string) => (stderr += data));
 
       cmd.on('exit', (code: number) => {
-        if (code !== 0 && !stderr) {
-          stderr = `Command exited with code ${code}`;
+        if (code !== 0) {
+          stderr = `Command exited with code ${code}${stderr ? `\n${stderr}` : ''}`;
         }
         done({ stdout, stderr });
       });

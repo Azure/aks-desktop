@@ -1321,22 +1321,23 @@ test("AKS product policy owns development and production command grants", () => 
     productGrants.some(
       (grant) =>
         grant.tool === "az" &&
-        grant.args[0] === "identity" &&
+        grant.args[0] === "version" &&
         grant.allowTrailingArgs,
     ),
-    "Missing az identity command grant",
+    "Missing az version command grant",
   );
   for (const group of [
     "ad",
+    "aks",
     "alerts-management",
     "config",
     "extension",
     "feature",
     "graph",
     "group",
+    "identity",
     "monitor",
     "rest",
-    "version",
     "vm",
   ]) {
     assert.equal(

@@ -19,7 +19,11 @@ vi.mock('./az-token', async importOriginal => ({
 
 import { resetPendingNamespaceWrites } from './az-managed-namespace-queue';
 import type { ManagedNamespaceResource } from './az-managed-namespace-update';
-import { getManagedNamespaceDetails, updateManagedNamespace } from './az-namespaces';
+import {
+  getManagedNamespaceDetails,
+  getManagedNamespaces,
+  updateManagedNamespace,
+} from './az-namespaces';
 
 const scope = {
   subscriptionId: '11111111-2222-3333-4444-555555555555',
@@ -112,6 +116,20 @@ afterEach(() => {
 });
 
 describe('managed namespace REST update', () => {
+  test('resolves an omitted collection subscription through the bound account', async () => {
+    mocks.fetch.mockResolvedValueOnce(json(200, { value: [{ name: 'project' }] }));
+
+    await expect(
+      getManagedNamespaces({
+        resourceGroup: scope.resourceGroup,
+        clusterName: scope.clusterName,
+      })
+    ).resolves.toEqual(['project']);
+
+    expect(request(0).url).toContain(`/subscriptions/${scope.subscriptionId}/`);
+    expect(mocks.command).toHaveBeenCalledWith('az', ['account', 'show', '-o', 'json']);
+  });
+
   test.each(['subscription', 'sub-other'])(
     'rejects invalid subscription selector %s before account lookup',
     async subscriptionId => {

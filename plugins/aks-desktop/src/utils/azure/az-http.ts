@@ -5,7 +5,8 @@
 
 import type { TokenCredential } from '@azure/identity';
 import { debugLog, getErrorMessage } from './az-cli-core';
-import { azCliCredential, withAbort } from './az-token';
+import { type AzCliCredential, azCliCredential, withAbort } from './az-token';
+import type { NativeAzureHttpResponse } from './native-auth';
 
 /** Default ARM origin; callers select sovereign/custom clouds with endpoint/scope. */
 export const ARM_ENDPOINT = 'https://management.azure.com';
@@ -16,6 +17,7 @@ const MAX_RETRY_DELAY_MS = 60 * 1000; // 1 minute
 const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 // HTTP methods that are safe to retry.
 const RETRYABLE_METHODS = new Set(['GET', 'HEAD']);
+const AZURE_BROKER_TRANSPORT = 'AZURE_BROKER_TRANSPORT';
 
 /** Supported HTTP methods; only GET/HEAD receive automatic transport retries. */
 export type AzHttpMethod = 'GET' | 'HEAD' | 'PUT' | 'PATCH' | 'POST' | 'DELETE';
@@ -30,6 +32,8 @@ export interface AzRequestOptions {
   apiVersion?: string;
   /** JSON request body. */
   body?: unknown;
+  /** Request body media type; defaults to application/json. */
+  contentType?: 'application/json' | 'application/x-www-form-urlencoded';
   /** Entity tag required for a conditional write. */
   ifMatch?: string;
   /** Base URL for relative paths. Defaults to `ARM_ENDPOINT`. */
@@ -247,37 +251,108 @@ export async function azRequestRaw<T>(options: AzRequestOptions): Promise<AzResp
   const credential = options.credential ?? azCliCredential;
   const maxRetries =
     options.maxRetries ?? (RETRYABLE_METHODS.has(method) ? DEFAULT_MAX_RETRIES : 0);
-  const linked = createAzureRequestSignal(options.signal, options.timeoutMs);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const linked = createAzureRequestSignal(options.signal, timeoutMs);
+  const mainProcessCredential = credential as Partial<AzCliCredential>;
+  const accountGeneration = mainProcessCredential.accountGeneration;
+  const subscriptionTenantGeneration = mainProcessCredential.subscriptionTenantGeneration;
+  const ensureCurrentAccount = () => {
+    if (
+      (accountGeneration !== undefined &&
+        mainProcessCredential.accountGeneration !== accountGeneration) ||
+      (subscriptionTenantGeneration !== undefined &&
+        mainProcessCredential.subscriptionTenantGeneration !== subscriptionTenantGeneration)
+    ) {
+      throw new AzureRequestError('Azure account changed during request');
+    }
+  };
 
   try {
     for (let attempt = 0; ; attempt++) {
-      const accessToken = await withAbort(
-        () =>
-          credential.getToken(scope, { tenantId: options.tenantId, abortSignal: linked.signal }),
-        linked.signal
-      );
-      if (!accessToken?.token) throw new AzureRequestError('No access token was returned');
-
+      ensureCurrentAccount();
       debugLog('[AZ-HTTP]', method, url.origin + url.pathname, `attempt ${attempt + 1}`);
-      const headers: Record<string, string> = { Authorization: `Bearer ${accessToken.token}` };
-      if (options.ifMatch) headers['If-Match'] = options.ifMatch;
-      if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-
+      const bodyText =
+        options.body === undefined
+          ? undefined
+          : options.contentType === 'application/x-www-form-urlencoded' &&
+            (typeof options.body === 'string' || options.body instanceof URLSearchParams)
+          ? String(options.body)
+          : JSON.stringify(options.body);
+      const contentType =
+        bodyText === undefined ? undefined : options.contentType ?? 'application/json';
       let response: Response | undefined;
-      try {
-        response = await fetch(url, {
-          method,
-          headers,
-          body: options.body === undefined ? undefined : JSON.stringify(options.body),
-          signal: linked.signal,
+      if (
+        mainProcessCredential.canRequestInMainProcess?.() &&
+        mainProcessCredential.requestInMainProcess
+      ) {
+        let brokerResponse: NativeAzureHttpResponse;
+        try {
+          brokerResponse = await withAbort(
+            () =>
+              mainProcessCredential.requestInMainProcess!(
+                {
+                  requestId: crypto.randomUUID(),
+                  url: url.href,
+                  method,
+                  scope,
+                  tenantId: options.tenantId,
+                  bodyText,
+                  contentType,
+                  ifMatch: options.ifMatch,
+                  timeoutMs,
+                },
+                linked.signal
+              ),
+            linked.signal
+          );
+        } catch (error) {
+          if (
+            !linked.signal.aborted &&
+            (error as { code?: unknown })?.code === AZURE_BROKER_TRANSPORT &&
+            RETRYABLE_METHODS.has(method) &&
+            attempt < maxRetries
+          ) {
+            await waitForAzureRetry(undefined, linked.signal, attempt);
+            continue;
+          }
+          throw error;
+        }
+        const responseBody =
+          method === 'HEAD' || [204, 205, 304].includes(brokerResponse.status)
+            ? null
+            : brokerResponse.bodyText;
+        response = new Response(responseBody, {
+          status: brokerResponse.status,
+          headers: brokerResponse.headers,
         });
-      } catch {
-        if (linked.signal.aborted) throw linked.signal.reason;
-        if (attempt >= maxRetries) {
-          throw new AzureRequestError('Azure request failed before a response was received');
+      } else {
+        const accessToken = await withAbort(
+          () =>
+            credential.getToken(scope, { tenantId: options.tenantId, abortSignal: linked.signal }),
+          linked.signal
+        );
+        if (!accessToken?.token) throw new AzureRequestError('No access token was returned');
+        const headers: Record<string, string> = { Authorization: `Bearer ${accessToken.token}` };
+        if (options.ifMatch) headers['If-Match'] = options.ifMatch;
+        headers['x-ms-useragent'] = 'AKS-DESKTOP';
+        if (contentType !== undefined) headers['Content-Type'] = contentType;
+        ensureCurrentAccount();
+        try {
+          response = await fetch(url, {
+            method,
+            headers,
+            body: bodyText,
+            signal: linked.signal,
+          });
+        } catch {
+          if (linked.signal.aborted) throw linked.signal.reason;
+          if (attempt >= maxRetries) {
+            throw new AzureRequestError('Azure request failed before a response was received');
+          }
         }
       }
 
+      ensureCurrentAccount();
       if (response && !(RETRYABLE_STATUSES.has(response.status) && attempt < maxRetries)) {
         let text = '';
         try {
@@ -290,13 +365,17 @@ export async function azRequestRaw<T>(options: AzRequestOptions): Promise<AzResp
           );
         }
         if (!response.ok) throw errorFromResponse(response, text);
-        if (!text.trim())
+        ensureCurrentAccount();
+        if (!text.trim()) {
           return { status: response.status, headers: response.headers, data: undefined };
+        }
         try {
+          const data = JSON.parse(text) as T;
+          ensureCurrentAccount();
           return {
             status: response.status,
             headers: response.headers,
-            data: JSON.parse(text) as T,
+            data,
           };
         } catch {
           throw new AzureRequestError(
