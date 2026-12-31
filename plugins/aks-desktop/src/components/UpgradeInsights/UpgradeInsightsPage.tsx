@@ -3,10 +3,11 @@
 
 import { Headlamp, K8s, useTranslation } from '@kinvolk/headlamp-plugin/lib';
 import { Alert, Box, Stack, Typography } from '@mui/material';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { useAzureAuth } from '../../hooks/useAzureAuth';
+import { isAzureAuthEventRelevant, useAzureAuth } from '../../hooks/useAzureAuth';
 import { usePreviewFeatures } from '../../hooks/usePreviewFeatures';
+import { AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT } from '../../utils/azure/az-token';
 import {
   createUpgradeInsightsProvider,
   getUpgradeInsightSubscriptions,
@@ -54,20 +55,23 @@ function AuthenticatedPage({ requireClusterSelection }: AuthenticatedPageProps) 
   const contextName = K8s.useCluster();
   const { pathname } = useLocation();
   const [authChanging, setAuthChanging] = useState(false);
+  const [sessionRevision, resetSession] = useReducer((revision: number) => revision + 1, 0);
   const previousAuth = useRef(auth);
 
   useEffect(() => {
     // Hide and unmount the provider immediately, before the asynchronous auth check finishes.
-    const invalidate = () => setAuthChanging(true);
+    const invalidate = (event: Event) => {
+      if (isAzureAuthEventRelevant(event, auth.subscriptionId)) setAuthChanging(true);
+    };
     window.addEventListener('azure-auth-update', invalidate);
     window.addEventListener('azure-account-change', invalidate);
     return () => {
       window.removeEventListener('azure-auth-update', invalidate);
       window.removeEventListener('azure-account-change', invalidate);
     };
-  }, []);
+  }, [auth.subscriptionId]);
   useEffect(() => {
-    if (previousAuth.current !== auth) {
+    if (!auth.isChecking && previousAuth.current !== auth) {
       previousAuth.current = auth;
       setAuthChanging(false);
     }
@@ -81,9 +85,10 @@ function AuthenticatedPage({ requireClusterSelection }: AuthenticatedPageProps) 
   }
   return (
     <SubscriptionSession
-      key={`${auth.username}/${auth.tenantId}/${auth.subscriptionId}/${pathname}/${
-        requireClusterSelection ? contextName : ''
-      }`}
+      key={`${sessionRevision}/${auth.username}/${auth.tenantId}/${
+        auth.subscriptionId
+      }/${pathname}/${requireClusterSelection ? contextName : ''}`}
+      onBindingsChanged={resetSession}
       requireClusterSelection={requireClusterSelection}
       contextName={requireClusterSelection ? contextName ?? undefined : undefined}
     />
@@ -92,6 +97,8 @@ function AuthenticatedPage({ requireClusterSelection }: AuthenticatedPageProps) 
 
 /** Selection policy for one authenticated page session; no readiness data is persisted. */
 interface SubscriptionSessionProps {
+  /** Remount with fresh discovery and no cached provider or pending work. */
+  onBindingsChanged: () => void;
   /** Enable registered-context candidate scoping rather than unrestricted Home inventory browsing. */
   requireClusterSelection: boolean;
   /** Optional registration-settings key, never a substitute for an explicitly selected ARM ID. */
@@ -103,7 +110,11 @@ interface SubscriptionSessionProps {
  * @param props Context policy scoped to the current account and route lifetime.
  * @returns Subscription selection, actionable discovery errors, and the selected provider's workspace.
  */
-function SubscriptionSession({ requireClusterSelection, contextName }: SubscriptionSessionProps) {
+function SubscriptionSession({
+  requireClusterSelection,
+  contextName,
+  onBindingsChanged,
+}: SubscriptionSessionProps) {
   const { t } = useTranslation();
   const [subscriptions, setSubscriptions] = useState<UpgradeInsightSubscription[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -116,6 +127,27 @@ function SubscriptionSession({ requireClusterSelection, contextName }: Subscript
     () => (applied.length ? createUpgradeInsightsProvider(applied) : undefined),
     [applied]
   );
+
+  useEffect(() => {
+    // The default account hook does not refresh other subscriptions in this workspace.
+    const invalidateBindings = (event: Event) => {
+      if (isAzureAuthEventRelevant(event)) return;
+      if (
+        selectedIds.some(id => isAzureAuthEventRelevant(event, id)) ||
+        applied.some(({ id }) => isAzureAuthEventRelevant(event, id))
+      ) {
+        onBindingsChanged();
+      }
+    };
+    window.addEventListener('azure-auth-update', invalidateBindings);
+    window.addEventListener('azure-account-change', invalidateBindings);
+    window.addEventListener(AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT, invalidateBindings);
+    return () => {
+      window.removeEventListener('azure-auth-update', invalidateBindings);
+      window.removeEventListener('azure-account-change', invalidateBindings);
+      window.removeEventListener(AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT, invalidateBindings);
+    };
+  }, [selectedIds, applied, onBindingsChanged]);
 
   useEffect(() => {
     let active = true;

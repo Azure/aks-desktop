@@ -1,7 +1,8 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the Apache 2.0.
 import type { ClusterCapabilities } from '../../types/ClusterCapabilities';
-import { getLoginStatus } from './az-auth';
+import { getClusterSettings } from '../shared/clusterSettings';
+import { getLoginStatus, getSubscriptionLoginStatus } from './az-auth';
 import { debugLog, getErrorMessage, runCommandAsync } from './az-cli-core';
 import { getAzureCloudEndpoints } from './az-cloud';
 import { azListAll } from './az-http';
@@ -10,9 +11,10 @@ import {
   type EnableClusterAddonOptions,
   enableClusterAddonsViaRest,
 } from './az-prometheus-provisioning';
-import { getClusterResourceGroupViaGraph, getClustersViaGraph } from './az-resource-graph';
+import { getClustersViaGraph } from './az-resource-graph';
 import { getSubscriptions } from './az-subscriptions';
-import { AzTokenError, getSubscriptionCredential } from './az-token';
+import { AzTokenError, getNativeSubscriptionTenant, getSubscriptionCredential } from './az-token';
+import { hasNativeSession } from './native-auth';
 
 /** Fields consumed from ARM managedClusters lists; CLI responses flatten properties. */
 interface ManagedClusterResource {
@@ -26,8 +28,17 @@ interface ManagedClusterResource {
     aadProfile?: { enableAzureRBAC?: boolean; [key: string]: unknown } | null;
     agentPoolProfiles?: { count?: number; vmSize?: string }[] | null;
     apiServerAccessProfile?: { enablePrivateCluster?: boolean | null } | null;
+    fqdn?: string | null;
     privateFQDN?: string | null;
   } | null;
+}
+
+class ClusterResolutionError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message);
+    this.name = 'ClusterResolutionError';
+    if (cause !== undefined) Object.assign(this, { cause });
+  }
 }
 
 /**
@@ -316,24 +327,246 @@ export async function enableClusterAddon(
   return enableClusterAddonsViaRest(options);
 }
 
+/** One exact-name ARM match retained until kubeconfig disambiguation. */
+interface ManagedClusterCandidate {
+  /** Subscription that returned the match. */
+  subscriptionId: string;
+  /** Effective tenant used to query that subscription. */
+  tenantId: string;
+  /** Resource group extracted from the ARM identifier. */
+  resourceGroup: string;
+  /** Full managed cluster ARM identifier. */
+  resourceId: string;
+  /** Normalized public and private API server hostnames. */
+  endpoints: string[];
+}
+
+/** Extract a case-insensitive hostname from an ARM FQDN or kubeconfig server URL. */
+function normalizeEndpoint(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    return new URL(value.includes('://') ? value : `https://${value}`).hostname
+      .replace(/\.$/, '')
+      .toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve a context's cluster reference before falling back to a direct cluster name. */
+async function readKubeconfigServer(clusterName: string): Promise<string> {
+  let stdout = '';
+  try {
+    ({ stdout } = await runCommandAsync('kubectl', ['config', 'view', '-o', 'json']));
+  } catch (error) {
+    throw new ClusterResolutionError(
+      `Could not read the kubeconfig server for cluster ${clusterName}.`,
+      error
+    );
+  }
+
+  let config: {
+    clusters?: Array<{ name?: unknown; cluster?: { server?: unknown } }>;
+    contexts?: Array<{ name?: unknown; context?: { cluster?: unknown } }>;
+  };
+  try {
+    config = JSON.parse(stdout);
+  } catch (error) {
+    throw new ClusterResolutionError(
+      `Could not read the kubeconfig server for cluster ${clusterName}.`,
+      error
+    );
+  }
+
+  const normalizedName = clusterName.toLowerCase();
+  const context = config.contexts?.find(
+    item => typeof item.name === 'string' && item.name.toLowerCase() === normalizedName
+  );
+  const referencedCluster =
+    typeof context?.context?.cluster === 'string' ? context.context.cluster : undefined;
+  const clusterNameToRead = referencedCluster ?? clusterName;
+  const cluster = config.clusters?.find(
+    item =>
+      typeof item.name === 'string' &&
+      (referencedCluster === undefined
+        ? item.name.toLowerCase() === normalizedName
+        : item.name === clusterNameToRead)
+  );
+  const server = cluster?.cluster?.server;
+  if (typeof server !== 'string' || !normalizeEndpoint(server)) {
+    throw new ClusterResolutionError(
+      `No kubeconfig server is known for cluster ${clusterName}. Register the exact cluster and try again.`
+    );
+  }
+  return server;
+}
+
+/** Return the unique match or require an unambiguous kubeconfig endpoint for duplicate names. */
+async function chooseManagedClusterCandidate(
+  clusterName: string,
+  candidates: ManagedClusterCandidate[]
+): Promise<ManagedClusterCandidate | undefined> {
+  if (candidates.length <= 1) return candidates[0];
+
+  const server = normalizeEndpoint(await readKubeconfigServer(clusterName));
+  const matches = candidates.filter(candidate => server && candidate.endpoints.includes(server));
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) {
+    throw new ClusterResolutionError(
+      `Multiple Azure clusters named ${clusterName} have the kubeconfig server address ${server}. Register the exact cluster.`
+    );
+  }
+  throw new ClusterResolutionError(
+    `The kubeconfig server for ${clusterName} does not uniquely match an accessible Azure cluster. Register the exact cluster.`
+  );
+}
+
 /**
- * Resolves a managed AKS cluster in the account provider's selected subscription.
+ * @param clusterName - Exact managed cluster name to resolve.
+ * @param selectedSubscriptionId - Include the current selection even if not listed.
+ * @param selectedTenantId - Known tenant for that selection, if already resolved.
+ * @returns The matching cluster or `undefined` for a complete inventory with no match.
+ * @throws If discovery is incomplete or the name cannot be disambiguated.
+ */
+async function resolveManagedClusterCandidate(
+  clusterName: string,
+  selectedSubscriptionId: string,
+  selectedTenantId: string | undefined
+): Promise<ManagedClusterCandidate | undefined> {
+  let subscriptions: Array<{ id?: unknown; tenant?: unknown }>;
+  try {
+    const discovered = await getSubscriptions(false, { failOnTenantError: true });
+    subscriptions = Array.isArray(discovered) ? discovered : [];
+  } catch (error) {
+    throw new ClusterResolutionError(
+      `Could not enumerate Azure subscriptions while resolving cluster ${clusterName}.`,
+      error
+    );
+  }
+
+  const tenants = new Map<string, string | undefined>();
+  if (selectedSubscriptionId) {
+    tenants.set(selectedSubscriptionId.toLowerCase(), selectedTenantId);
+  }
+  for (const subscription of subscriptions) {
+    if (typeof subscription?.id !== 'string' || !subscription.id) continue;
+    const id = subscription.id.toLowerCase();
+    const tenant = typeof subscription.tenant === 'string' ? subscription.tenant : undefined;
+    if (!tenant && !tenants.has(id)) tenants.set(id, undefined);
+    else if (tenant) tenants.set(id, tenant);
+  }
+
+  for (const [normalizedId, tenantId] of tenants) {
+    if (!tenantId) {
+      throw new ClusterResolutionError(
+        `No tenant is known for Azure subscription ${normalizedId}. Refresh Azure sign-in and try again.`
+      );
+    }
+  }
+
+  const candidates: ManagedClusterCandidate[] = [];
+  for (const [normalizedId, knownTenantId] of tenants) {
+    const tenantId = knownTenantId!;
+    let clusters: ManagedClusterResource[];
+    try {
+      clusters = await listManagedClusters(normalizedId, tenantId);
+    } catch (error) {
+      throw new ClusterResolutionError(
+        `Could not list managed clusters in Azure subscription ${normalizedId}: ${getErrorMessage(
+          error
+        )}`,
+        error
+      );
+    }
+    for (const cluster of clusters) {
+      const resourceGroup = resourceGroupFromId(cluster.id);
+      if (cluster.name !== clusterName || !resourceGroup) continue;
+      candidates.push({
+        subscriptionId: normalizedId,
+        tenantId,
+        resourceGroup,
+        resourceId: cluster.id!,
+        endpoints: [cluster.properties?.fqdn, cluster.properties?.privateFQDN]
+          .map(normalizeEndpoint)
+          .filter((endpoint): endpoint is string => Boolean(endpoint)),
+      });
+    }
+  }
+
+  return chooseManagedClusterCandidate(clusterName, candidates);
+}
+
+/**
+ * Resolves a managed AKS cluster using persisted registration or exact Azure discovery.
  * @param clusterName - Exact name; omitted to try the kubectl context, then the first listed cluster.
- * @returns Best-effort cluster name, resource group and subscription; fields may be absent.
- * Re-authentication and no-subscription errors reject; other lookup failures retain known fields.
+ * @returns Cluster name, resource group, subscription and tenant; fields may be absent
+ * when there is no signed-in account or successful name lookup returns no match.
+ * Re-authentication, subscription discovery, tenant, listing and ambiguous-name failures reject.
  */
 export async function getClusterInfo(clusterName?: string): Promise<{
   clusterName?: string;
   resourceGroup?: string;
   subscriptionId?: string;
+  tenantId?: string;
 }> {
   const result: {
     clusterName?: string;
     resourceGroup?: string;
     subscriptionId?: string;
+    tenantId?: string;
   } = {};
 
   try {
+    if (clusterName) {
+      const settings = getClusterSettings(clusterName);
+      const arcRegistration =
+        typeof settings.subscriptionId === 'string' && typeof settings.resourceGroup === 'string'
+          ? {
+              subscriptionId: settings.subscriptionId,
+              resourceGroup: settings.resourceGroup,
+            }
+          : undefined;
+      const registration =
+        settings.clusterType === 'aksarc' ? arcRegistration : settings.azureRegistration;
+      if (
+        typeof registration?.subscriptionId === 'string' &&
+        registration.subscriptionId &&
+        typeof registration.resourceGroup === 'string' &&
+        registration.resourceGroup
+      ) {
+        let tenantId = getNativeSubscriptionTenant(registration.subscriptionId);
+        if (!tenantId) {
+          if (hasNativeSession()) {
+            const subscriptions = await getSubscriptions();
+            const subscription = subscriptions.find(
+              value =>
+                typeof value.id === 'string' &&
+                value.id.toLowerCase() === registration.subscriptionId.toLowerCase()
+            );
+            tenantId = typeof subscription?.tenant === 'string' ? subscription.tenant : undefined;
+          } else {
+            const status = await getSubscriptionLoginStatus(registration.subscriptionId);
+            tenantId =
+              status.isLoggedIn &&
+              status.subscriptionId?.toLowerCase() === registration.subscriptionId.toLowerCase()
+                ? status.tenantId
+                : undefined;
+          }
+        }
+        if (!tenantId) {
+          throw new Error(
+            `No tenant is known for the registered Azure subscription ${registration.subscriptionId}. Refresh Azure sign-in and try again.`
+          );
+        }
+        return {
+          clusterName,
+          subscriptionId: registration.subscriptionId,
+          resourceGroup: registration.resourceGroup,
+          tenantId,
+        };
+      }
+    }
+
     const account = await getLoginStatus();
     const accountError = account.error ?? '';
     if (!account.isLoggedIn) {
@@ -352,9 +585,15 @@ export async function getClusterInfo(clusterName?: string): Promise<{
           'No Azure subscriptions found. Please run "az login" to sign in with an account that has active subscriptions.'
         );
       }
+      if (accountError) {
+        throw new ClusterResolutionError(
+          `Azure account observation is unavailable: ${accountError}`
+        );
+      }
       return result;
     }
     result.subscriptionId = account.subscriptionId;
+    result.tenantId = account.tenantId;
 
     if (!result.subscriptionId) {
       console.warn('No subscription ID found, cannot query cluster info');
@@ -369,33 +608,24 @@ export async function getClusterInfo(clusterName?: string): Promise<{
         return result;
       }
 
-      // Prefer Resource Graph; a missing/ambiguous group also falls through to ARM.
-      try {
-        const resourceGroupFromGraph = await getClusterResourceGroupViaGraph(
-          clusterName,
-          result.subscriptionId
-        );
-
-        if (resourceGroupFromGraph) {
-          result.clusterName = clusterName;
-          result.resourceGroup = resourceGroupFromGraph;
-          return result;
-        }
-      } catch (graphError) {
-        debugLog('Resource Graph failed, falling back to ARM REST:', graphError);
-      }
-
       result.clusterName = clusterName;
-      try {
-        const clusters = await listManagedClusters(result.subscriptionId, account.tenantId);
-        const cluster = clusters.find(cluster => cluster.name === clusterName);
-        if (cluster) {
-          result.resourceGroup = resourceGroupFromId(cluster.id);
-        } else {
-          console.warn(`Cluster ${clusterName} not found in subscription ${result.subscriptionId}`);
-        }
-      } catch (error) {
-        console.warn(`Could not get cluster info for ${clusterName}:`, getErrorMessage(error));
+      if (!account.tenantId) {
+        throw new ClusterResolutionError(
+          `No tenant is known for the active Azure subscription ${result.subscriptionId}. Refresh Azure sign-in and try again.`
+        );
+      }
+      const candidate = await resolveManagedClusterCandidate(
+        clusterName,
+        result.subscriptionId,
+        account.tenantId
+      );
+      if (candidate) {
+        return {
+          clusterName,
+          subscriptionId: candidate.subscriptionId,
+          resourceGroup: candidate.resourceGroup,
+          tenantId: candidate.tenantId,
+        };
       }
     } else {
       // No cluster name provided, try to get from current kubectl context as fallback
@@ -442,7 +672,10 @@ export async function getClusterInfo(clusterName?: string): Promise<{
     if (
       error instanceof Error &&
       (error.message.includes('re-authentication') ||
-        error.message.includes('No Azure subscriptions'))
+        error.message.includes('No Azure subscriptions') ||
+        error.message.includes('No tenant is known') ||
+        error.message.includes('Multiple ') ||
+        error instanceof ClusterResolutionError)
     ) {
       throw error;
     }
@@ -475,10 +708,44 @@ export async function getClusterResourceIdAndGroup(
       }
       throw new Error(account.error || 'Azure account observation is unavailable');
     }
-    const clusters = await listManagedClusters(subscription);
-    const cluster = clusters.find(cluster => cluster.name === clusterName);
-    if (!cluster?.id) return null;
-    return { resourceId: cluster.id, resourceGroup: resourceGroupFromId(cluster.id) };
+    const sameAccount = account.subscriptionId?.toLowerCase() === subscription.toLowerCase();
+    let tenantId = getNativeSubscriptionTenant(subscription);
+    if (!tenantId && sameAccount) tenantId = account.tenantId;
+    if (!tenantId) {
+      const status = await getSubscriptionLoginStatus(subscription);
+      if (
+        status.isLoggedIn &&
+        status.subscriptionId?.toLowerCase() === subscription.toLowerCase()
+      ) {
+        tenantId = status.tenantId;
+      }
+    }
+    if (!tenantId) {
+      throw new ClusterResolutionError(
+        `No tenant is known for Azure subscription ${subscription}. Refresh Azure sign-in and try again.`
+      );
+    }
+
+    const clusters = await listManagedClusters(subscription, tenantId);
+    const candidates = clusters.flatMap(cluster => {
+      const resourceGroup = resourceGroupFromId(cluster.id);
+      if (cluster.name !== clusterName || !cluster.id || !resourceGroup) return [];
+      return [
+        {
+          subscriptionId: subscription,
+          tenantId,
+          resourceGroup,
+          resourceId: cluster.id,
+          endpoints: [cluster.properties?.fqdn, cluster.properties?.privateFQDN]
+            .map(normalizeEndpoint)
+            .filter((endpoint): endpoint is string => Boolean(endpoint)),
+        },
+      ];
+    });
+    const candidate = await chooseManagedClusterCandidate(clusterName, candidates);
+    return candidate
+      ? { resourceId: candidate.resourceId, resourceGroup: candidate.resourceGroup }
+      : null;
   } catch (error) {
     if (error instanceof AzTokenError && error.needsRelogin) {
       throw new Error('Authentication required. Please log in to Azure CLI: az login');

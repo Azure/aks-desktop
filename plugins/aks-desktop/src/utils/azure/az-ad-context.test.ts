@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ command: vi.fn(), fetch: vi.fn() }));
 vi.mock('../shared/runCommandAsync', () => ({ runCommandAsync: mocks.command }));
 vi.mock('./az-cli-path', () => ({ getAzCommand: () => 'az' }));
 
+import { queryPrometheus } from '../prometheus/queryPrometheus';
 import { resolveAzureADUser, searchAzureADUsers } from './az-ad';
 import { ARM_SCOPE, getSubscriptionCredential } from './az-token';
 
@@ -223,6 +224,37 @@ describe('Graph account and cloud context', () => {
       expect(requests).toHaveLength(scoped ? 1 : 0);
     }
   );
+
+  test('observes CLI account changes before reusing Prometheus credentials', async () => {
+    const query = () =>
+      queryPrometheus('https://prometheus.example', 'up', 1, 2, 60, subscriptionId);
+    await query();
+    await query();
+    expect(tokenCount).toBe(1);
+    expect(calls('account show')).toHaveLength(2);
+    const original = requests.at(-1)!.authorization;
+
+    account.user.name = 'operator-b@contoso.com';
+    const countAfterIdentityChange = requests.length;
+    await expect(query()).resolves.toEqual([]);
+    expect(requests).toHaveLength(countAfterIdentityChange);
+    expect(tokenCount).toBe(1);
+
+    await query();
+    expect(requests.at(-1)!.authorization).not.toBe(original);
+    expect(tokenCount).toBe(2);
+
+    loggedIn = false;
+    const count = requests.length;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(query()).resolves.toEqual([]);
+    expect(requests).toHaveLength(count);
+    expect(log).toHaveBeenCalledWith(
+      'MetricsTab: Prometheus query failed:',
+      expect.objectContaining({ message: expect.stringContaining('Please run az login') })
+    );
+    log.mockRestore();
+  });
 
   test('checks the current account on every lookup while reusing its valid token', async () => {
     expect((await searchAzureADUsers('Alice')).success).toBe(true);
