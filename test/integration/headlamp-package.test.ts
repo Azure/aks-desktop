@@ -834,6 +834,63 @@ test("Linux 1ES collects two native unsigned producers before its single DEB sig
   );
   assert.match(workflow, /artifactName: aks-desktop-signed/);
 });
+
+test("Windows 1ES signs first-party binaries before NSIS packaging", () => {
+  const workflow = fs.readFileSync(
+    path.join(ROOT_DIR, ".github/workflows/1es-pipeline.yml"),
+    "utf8",
+  );
+  const tooling = workflow.indexOf("displayName: 'Install ESRP tooling'");
+  const cli = workflow.indexOf("displayName: 'Locate ESRP CLI'");
+  const build = workflow.indexOf('displayName: "Build AKS desktop (Windows)"');
+  const preflight = workflow.indexOf(
+    'displayName: "Test Windows release wrapper"',
+  );
+  const verification = workflow.indexOf(
+    'displayName: "Verify final installer signature"',
+  );
+
+  assert.ok(tooling >= 0);
+  assert.ok(
+    tooling < cli &&
+      cli < preflight &&
+      preflight < build &&
+      build < verification,
+  );
+  assert.equal(workflow.match(/task: EsrpCodeSigning@6/g)?.length, 2);
+  assert.match(
+    workflow.slice(build, verification),
+    /AKSD_ESRP_REQUIRED: "true"/,
+  );
+  assert.match(
+    workflow,
+    /node --test build\/esrp-sign\.test\.cjs build\/windows-ci\.test\.cjs\s+displayName: "Test Windows release wrapper"/,
+  );
+  const buildStep = workflow.slice(build, verification);
+  assert.match(
+    buildStep,
+    /env:\s*\n\s+SYSTEM_ACCESSTOKEN: \$\(System\.AccessToken\)/,
+  );
+  assert.match(buildStep, /AKSD_ESRP_DOTNET_PATH: \$\(EsrpDotNetPath\)/);
+  assert.doesNotMatch(
+    workflow.slice(cli, build),
+    /AKSD_ESRP_REQUIRED|SYSTEM_ACCESSTOKEN/,
+  );
+  assert.match(
+    workflow.slice(build, verification),
+    /\$env:BUILD_SOURCESDIRECTORY/,
+  );
+  assert.doesNotMatch(workflow.slice(build, verification), /GITHUB_WORKSPACE/);
+  assert.match(
+    workflow.slice(verification),
+    /"OperationCode" : "SigntoolVerify"/,
+  );
+  assert.doesNotMatch(
+    workflow.slice(verification),
+    /"OperationCode" : "SigntoolSign"/,
+  );
+});
+
 test("GitHub Linux captures native proof even on failure and uploads only validated DEB/tar packages", () => {
   const workflow = fs
     .readFileSync(
@@ -1460,6 +1517,39 @@ test("AKS desktop crash reports target the AKS Desktop issue form", () => {
       "https://github.com/Azure/aks-desktop/issues/new?labels=bug",
     buttonLabel: "Contact us",
   });
+});
+
+test("the packaging steps match Headlamp's own packaging script", () => {
+  // build/package-target.ts runs these steps itself, to keep signing credentials out of
+  // npm hooks. If this fails after a Headlamp update, change its steps to match.
+  const { scripts } = appManifest;
+  assert.equal(
+    scripts.package,
+    `npm run copy-icons && npm run copy-plugins && npm run compile-electron && ${scripts["package:prepared"]}`,
+  );
+  for (const script of ["package", "package:prepared"]) {
+    assert.equal(scripts[`pre${script}`], "npm run electron:install");
+    assert.equal(scripts[`post${script}`], undefined);
+  }
+});
+
+test("patched Headlamp lets AKS desktop sign its Windows executables", () => {
+  const { win } = JSON.parse(
+    fs.readFileSync(path.join(HEADLAMP_SOURCE_DIR, "app/package.json"), "utf8"),
+  ).build;
+  assert.equal(win.signtoolOptions.sign, "windows/sign.js");
+  assert.deepEqual(win.signtoolOptions.signingHashAlgorithms, ["sha256"]);
+  // Electron Builder does not sign files listed individually, so the backend needs its directory.
+  assert.deepEqual(win.extraResources, [
+    { from: "../backend", filter: ["headlamp-server.exe"] },
+  ]);
+  assert.match(
+    fs.readFileSync(
+      path.join(HEADLAMP_SOURCE_DIR, "app/windows/sign.js"),
+      "utf8",
+    ),
+    /HEADLAMP_WINDOWS_SIGNER/,
+  );
 });
 
 for (const [platform, platformKey] of [

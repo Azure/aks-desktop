@@ -58,6 +58,47 @@ ESRP verification and zero active/baselined BA2009 before removing the temporary
 Guardian baselines in a separate change. NSIS notices follow the existing generated
 NOTICE process; its source license is retained beside the recipe.
 
+## Windows code signing
+
+The 1ES Windows build exposes the ESRP task client to Electron Builder so
+first-party executables are signed before NSIS reads them. This includes the
+main `AKS desktop.exe`, `headlamp-server.exe`, the Electron Builder elevation
+helper, the generated uninstaller, and both final installers. The build fails
+if signing is unavailable and verifies the unpacked executables and installers
+with `Get-AuthenticodeSignature`.
+
+The release wrapper checks the signing configuration and the service connection
+before it installs anything, so a setup problem does not cost a full build.
+
+It keeps the Azure job token in a trusted parent process, and gives access to an
+authenticated loopback signing broker only to the two packaging commands. In
+those, `build/package-target.ts` passes the access on only to Electron Builder
+and the processes that it starts, such as its backend build. Dependency
+installation, plugin preparation, Headlamp's npm hooks and post-build checks
+receive neither the job token nor broker credentials.
+
+The broker starts .NET from the absolute path that the pipeline records before
+it installs dependencies, because npm adds `node_modules/.bin` to `PATH`.
+
+These limits control what a process inherits. They do not stop a malicious
+process that runs as the same build account, which could change files before
+they are signed.
+
+The broker signs a private copy of each known build output. It signs
+`elevate.exe` only if it matches `build/nsis-aslr/stock-bundle.sha256`, and
+fails if ESRP returns a file unsigned.
+
+To keep credentials out of npm hooks, `build/package-target.ts` runs each step
+of Headlamp's `package` script itself and skips the hooks of the last one. If a
+Headlamp update changes that script or its hooks,
+`npm run test:headlamp-package` fails until the steps match again.
+
+AKS Desktop does not sign bundled third-party Windows executables, such as the
+Azure CLI runtime, except for `elevate.exe`. The others keep their upstream
+signatures, if they have any. The Windows build log lists each of them after
+`Leaving third-party executable unsigned:`. When a package update changes that
+list, check the new files with `Get-AuthenticodeSignature`.
+
 ## Headlamp source
 
 AKS Desktop builds a pinned Headlamp commit from `packages/headlamp-source/`.
@@ -78,6 +119,7 @@ The current stack is pinned to Headlamp main, including merged PR #7505, at
 | `9972` | [Disabled-plugin theme fallback, PR #9972](https://github.com/kubernetes-sigs/headlamp/pull/9972) | Prevents a cached theme from surviving after its plugin is disabled |
 | `9973` | [Desktop coverage declarations, PR #9973](https://github.com/kubernetes-sigs/headlamp/pull/9973) | Keeps the isolated desktop `tsc` check explicit about the CommonJS helper API |
 | `9975` | [Pluginctl install isolation, PR #9975](https://github.com/kubernetes-sigs/headlamp/pull/9975) | Prevents a hoisted parent TypeScript from building the local file dependency |
+| `10008` | [Windows signer for products, PR #10008](https://github.com/kubernetes-sigs/headlamp/pull/10008) | Signs each Windows executable before the installer packs it. Carries the PR through `2a28db6fc2b6c91213fb28c2dcd9511783ba91c2`; its last commit, which stops packaging executables that would skip signing, comes with the first pin that includes the PR |
 | `10010` | [Chinese plugin locales, PR #10010](https://github.com/kubernetes-sigs/headlamp/pull/10010) | Loads `zh-Hans` and `zh-Hant` plugin translations when the app is set to Chinese |
 | `1832` | [AI Assistant product identity, PR #1832](https://github.com/headlamp-k8s/plugins/pull/1832) | Temporary legacy host marker for the currently released AI Assistant; remove after that PR ships and use the Headlamp product identity API |
 
@@ -90,7 +132,7 @@ generated aggregate, metadata, and integration-test updates.
 PR #7505 is now included in the pinned Headlamp main source rather than carried
 as a patch. Refresh the main pin as needed. The remaining patches track the
 Headlamp PRs above and cover host compatibility, app build/typecheck support,
-install isolation, theme behavior, and plugin translations. Remove each patch after its
+install isolation, theme behavior, Windows signing, and plugin translations. Remove each patch after its
 upstream PR merges and the pinned source advances past that merge.
 
 Do not assign local pseudo-numbers to Headlamp changes. Open an upstream

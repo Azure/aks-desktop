@@ -1,0 +1,215 @@
+From 4342df9e763475ec99ee1de44dc654118518656a Mon Sep 17 00:00:00 2001
+From: Evangelos Skopelitis <eskopelitis@microsoft.com>
+Date: Tue, 29 Dec 2026 08:30:09 -0500
+Subject: [PATCH 1/3] app: Sign the bundled backend on Windows
+
+Electron Builder signs executables that it copies from a directory, but
+not files listed individually in extraResources. The backend was listed
+individually, so headlamp-server.exe stayed unsigned even when signing
+was configured. List it through its directory instead.
+
+Signed-off-by: Evangelos Skopelitis <eskopelitis@microsoft.com>
+---
+ app/electron/package.test.ts | 12 ++++++++++++
+ app/package.json             |  5 ++++-
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/app/electron/package.test.ts b/app/electron/package.test.ts
+index 0f8071145..5f44421cd 100644
+--- a/app/electron/package.test.ts
++++ b/app/electron/package.test.ts
+@@ -30,6 +30,9 @@ const packageJson = JSON.parse(
+     linux: {
+       executableName?: string;
+     };
++    win: {
++      extraResources: { from: string; filter?: string[] }[];
++    };
+   };
+   /** Dependency lifecycle scripts explicitly approved by npm. */
+   allowScripts?: Record<string, boolean>;
+@@ -183,6 +186,15 @@ describe('desktop package configuration', () => {
+     }
+   );
+ 
++  it('lists no Windows executable individually, so that Electron Builder signs them', () => {
++    // It signs executables copied from a directory, but not files listed individually.
++    const individualFiles = packageJson.build.win.extraResources.filter(({ from }) =>
++      from.endsWith('.exe')
++    );
++
++    expect(individualFiles).toEqual([]);
++  });
++
+   it('derives the Linux executable name from package metadata', () => {
+     expect(packageJson.build.linux.executableName).toBeUndefined();
+   });
+diff --git a/app/package.json b/app/package.json
+index b81112c1a..3412cf398 100644
+--- a/app/package.json
++++ b/app/package.json
+@@ -149,7 +149,10 @@
+       },
+       "extraResources": [
+         {
+-          "from": "../backend/headlamp-server.exe"
++          "from": "../backend",
++          "filter": [
++            "headlamp-server.exe"
++          ]
+         }
+       ]
+     },
+
+From b50db053617c1d1cc51661b7778f2f10f21f34f7 Mon Sep 17 00:00:00 2001
+From: Evangelos Skopelitis <eskopelitis@microsoft.com>
+Date: Tue, 29 Dec 2026 08:30:11 -0500
+Subject: [PATCH 2/3] app: Sign each Windows executable once
+
+Electron Builder calls a custom signer once per hash algorithm, SHA-1
+and SHA-256 by default. The signer ignores the algorithm and always
+appends a SHA-256 signature, so every file was signed twice.
+
+Signed-off-by: Evangelos Skopelitis <eskopelitis@microsoft.com>
+---
+ app/package.json | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/app/package.json b/app/package.json
+index 3412cf398..a8c987158 100644
+--- a/app/package.json
++++ b/app/package.json
+@@ -145,7 +145,10 @@
+         "nsis"
+       ],
+       "signtoolOptions": {
+-        "sign": "windows/sign.js"
++        "sign": "windows/sign.js",
++        "signingHashAlgorithms": [
++          "sha256"
++        ]
+       },
+       "extraResources": [
+         {
+
+From 2a28db6fc2b6c91213fb28c2dcd9511783ba91c2 Mon Sep 17 00:00:00 2001
+From: Evangelos Skopelitis <eskopelitis@microsoft.com>
+Date: Tue, 29 Dec 2026 08:30:12 -0500
+Subject: [PATCH 3/3] app: Let products provide a Windows signer
+
+Products built from Headlamp can have their own signing service. Signing
+only the finished installer leaves the executables inside it unsigned,
+because Electron Builder packs them first. HEADLAMP_WINDOWS_SIGNER names
+a module that signs each executable before that. ESRP stays the default.
+
+Signed-off-by: Evangelos Skopelitis <eskopelitis@microsoft.com>
+---
+ app/electron/windows-sign.test.ts | 62 +++++++++++++++++++++++++++++++
+ app/windows/sign.js               |  7 ++++
+ docs/development/app.md           |  6 +++
+ 3 files changed, 75 insertions(+)
+ create mode 100644 app/electron/windows-sign.test.ts
+
+diff --git a/app/electron/windows-sign.test.ts b/app/electron/windows-sign.test.ts
+new file mode 100644
+index 000000000..b7f1a54c8
+--- /dev/null
++++ b/app/electron/windows-sign.test.ts
+@@ -0,0 +1,62 @@
++/*
++ * Copyright 2025 The Kubernetes Authors
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++import fs from 'node:fs';
++import { createRequire } from 'node:module';
++import os from 'node:os';
++import path from 'node:path';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++
++const require = createRequire(import.meta.url);
++const { default: signWindowsFile } = require('../windows/sign');
++
++describe('Windows signing with a product signer', () => {
++  let directory: string;
++
++  beforeEach(() => {
++    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'headlamp-windows-sign-'));
++    vi.stubEnv('ESRP_PATH', path.join(directory, 'missing-esrp.exe'));
++  });
++
++  afterEach(() => {
++    vi.unstubAllEnvs();
++    fs.rmSync(directory, { recursive: true, force: true });
++  });
++
++  function useSigner(body: string) {
++    const signer = path.join(directory, 'signer.cjs');
++    fs.writeFileSync(signer, `exports.sign = async filePath => { ${body} };`);
++    vi.stubEnv('HEADLAMP_WINDOWS_SIGNER', signer);
++  }
++
++  it('signs with it instead of ESRP, including the uninstaller ESRP skips', async () => {
++    const uninstaller = path.join(directory, '__uninstaller-nsis-headlamp.exe');
++    fs.writeFileSync(uninstaller, 'unsigned');
++    useSigner(`require('node:fs').writeFileSync(filePath, 'signed');`);
++
++    await signWindowsFile({ path: uninstaller });
++
++    expect(fs.readFileSync(uninstaller, 'utf8')).toBe('signed');
++  });
++
++  it('stops packaging when it fails', async () => {
++    useSigner(`throw new Error('signing service unavailable');`);
++
++    await expect(signWindowsFile({ path: 'app.exe' })).rejects.toThrow(
++      'signing service unavailable'
++    );
++  });
++});
+diff --git a/app/windows/sign.js b/app/windows/sign.js
+index 1e50406f1..a3e396d0c 100644
+--- a/app/windows/sign.js
++++ b/app/windows/sign.js
+@@ -17,6 +17,13 @@
+ const { sign, SIGN_OPS } = require('../scripts/esrp');
+ 
+ exports.default = async function (configuration) {
++  // Products built from Headlamp can sign with their own tooling.
++  const productSigner = process.env.HEADLAMP_WINDOWS_SIGNER;
++  if (productSigner) {
++    await require(productSigner).sign(configuration.path);
++    return;
++  }
++
+   const esrpTool = process.env.ESRP_PATH;
+   if (!esrpTool) {
+     // Ignore if the signing tool is not available.
+diff --git a/docs/development/app.md b/docs/development/app.md
+index 69c59b831..e5085638f 100644
+--- a/docs/development/app.md
++++ b/docs/development/app.md
+@@ -161,6 +161,12 @@ source revision used to assemble the package:
+ | ------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+ | `HEADLAMP_BUILD_MANIFEST` | `app/app-build-manifest.json`     | Path to the JSON build manifest. The checked-in default configures both Electron packaging and generated frontend metadata.          |
+ | `HEADLAMP_SOURCE_COMMIT`  | Current Git revision or `unknown` | Source revision written to `REACT_APP_HEADLAMP_GIT_VERSION`. Set this when building from packaged source without its Git repository. |
++| `HEADLAMP_WINDOWS_SIGNER` | None                              | Absolute path to a CommonJS module that signs the Windows executables, used instead of the built-in ESRP signing.                    |
++
++The `HEADLAMP_WINDOWS_SIGNER` module must export a `sign(filePath)` function that
++signs the file in place; it can be async. Electron Builder calls it once for each
++Windows executable: those packed into the installer, then the uninstaller and the
++installer itself. Packaging stops if it throws.
+ 
+ The manifest's `product.productName` and `product.version` fields configure the
+ identity displayed by the frontend as well as the packaged desktop app.
