@@ -103,11 +103,13 @@ function clusterVnets(properties: ManagedClusterDetails['properties']): string[]
 
 function graphQuery(networks: string[]): string {
   const vnetList = networks.map(id => JSON.stringify(id.toLowerCase())).join(', ');
+  // Developer Bastions have no IP configs; expand one placeholder and use their direct VNet.
   return `Resources
 | where type =~ 'microsoft.network/bastionhosts'
-| mv-expand config = properties.ipConfigurations
+| extend isDeveloper = tostring(sku.name) =~ 'Developer'
+| mv-expand config = iff(isDeveloper, dynamic([null]), properties.ipConfigurations)
 | extend subnet = tolower(tostring(config.properties.subnet.id))
-| extend vnetId = tostring(split(subnet, '/subnets/')[0])
+| extend vnetId = iff(isDeveloper, tolower(tostring(properties.virtualNetwork.id)), tostring(split(subnet, '/subnets/')[0]))
 | where vnetId in (${vnetList})
 | project id, name, vnetId, sku = tostring(sku.name), tunneling = tobool(properties.enableTunneling), state = tostring(properties.provisioningState)
 | order by id asc`;

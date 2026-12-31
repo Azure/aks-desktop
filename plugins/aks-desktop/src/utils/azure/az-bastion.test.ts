@@ -144,6 +144,32 @@ describe('discoverBastions', () => {
     expect(result.partial).toEqual([]);
   });
 
+  it('queries Developer Bastions by their direct VNet and reports a matching host as unusable', async () => {
+    const developer = candidate('developer', 'Developer', false);
+    vi.mocked(queryResourceGraph).mockResolvedValue([
+      developer,
+      developer,
+      { ...candidate('developer-in-other-vnet', 'Developer'), vnetId: hub },
+      { ...candidate('developer-with-invalid-id', 'Developer'), id: vnet },
+    ]);
+
+    const result = await discoverBastions(scope);
+    // Graph is mocked: check that Developer rows survive expansion and use the direct VNet.
+    const [query] = vi.mocked(queryResourceGraph).mock.calls[0];
+    expect(query).toContain("| extend isDeveloper = tostring(sku.name) =~ 'Developer'");
+    expect(query).toContain(
+      '| mv-expand config = iff(isDeveloper, dynamic([null]), properties.ipConfigurations)'
+    );
+    expect(query).toContain(
+      "| extend vnetId = iff(isDeveloper, tolower(tostring(properties.virtualNetwork.id)), tostring(split(subnet, '/subnets/')[0]))\n" +
+        '| where vnetId in ('
+    );
+    expect(result.usable).toEqual([]);
+    expect(result.unusable).toEqual([
+      expect.objectContaining({ id: developer.id, vnetId: vnet, reason: 'sku' }),
+    ]);
+  });
+
   it('reports forbidden Graph or managed-network reads as partial, not a complete search', async () => {
     const denied = new AzureRequestError('Forbidden', { status: 403 });
     vi.mocked(queryResourceGraph).mockRejectedValueOnce(denied);
