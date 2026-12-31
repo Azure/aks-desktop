@@ -138,11 +138,16 @@ function persistRegistrationScope(
 ): void {
   // This is a managed registration, so delete any stale Arc-only markers left under this name.
   const settings = getClusterSettings(clusterName);
+  const wasArc = settings.clusterType === 'aksarc';
+  const sameScope = scopeMatches(settings.azureRegistration, subscriptionId, resourceGroup);
   delete settings.clusterType;
   delete settings.subscriptionId;
   delete settings.resourceGroup;
-  if (!scopeMatches(settings.azureRegistration, subscriptionId, resourceGroup)) {
+  if (!sameScope) {
     delete settings.privateApiServer;
+  }
+  if (wasArc || !sameScope) {
+    delete settings.bastion;
   }
   setClusterSettings(clusterName, {
     ...settings,

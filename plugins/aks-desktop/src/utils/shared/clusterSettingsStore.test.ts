@@ -3,7 +3,13 @@
 
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { getClusterSettings, setClusterSettings, setPrivateApiServerFact } from './clusterSettings';
+import {
+  forgetBastion,
+  getClusterSettings,
+  rememberBastion,
+  setClusterSettings,
+  setPrivateApiServerFact,
+} from './clusterSettings';
 import { subscribeClusterSettings, useClusterSettingsValue } from './clusterSettingsStore';
 
 const KEY = 'cluster_settings.private-1';
@@ -57,6 +63,31 @@ describe('setPrivateApiServerFact', () => {
     expect(listener).not.toHaveBeenCalled();
     unsubscribe();
   });
+});
+
+test('remember and forget update the choice without losing Azure registration or Headlamp keys', () => {
+  const original = {
+    azureRegistration: { subscriptionId: 'sub-demo', resourceGroup: 'rg-demo' },
+    privateApiServer: true,
+    appearance: { icon: 'mdi:star' },
+    headlampOwned: 42,
+  };
+  const choice = { id: '/bastion/demo', name: 'bastion-demo' };
+  setClusterSettings('private-1', original);
+  const listener = vi.fn();
+  const unsubscribe = subscribeClusterSettings(listener);
+  try {
+    rememberBastion('PRIVATE-1', choice);
+    expect(getClusterSettings('private-1')).toEqual({ ...original, bastion: choice });
+    expect(listener).toHaveBeenCalledTimes(1);
+    forgetBastion('private-1');
+    expect(getClusterSettings('private-1')).toEqual(original);
+    expect(listener).toHaveBeenCalledTimes(2);
+    forgetBastion('private-1');
+    expect(listener).toHaveBeenCalledTimes(2);
+  } finally {
+    unsubscribe();
+  }
 });
 
 describe('subscribeClusterSettings', () => {

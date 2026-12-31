@@ -48,6 +48,7 @@ import PreviewFeaturesSettings from './components/PluginSettings/PreviewFeatures
 import { previewFeaturesStore } from './components/PluginSettings/previewFeaturesStore';
 import TelemetrySettings from './components/PluginSettings/TelemetrySettings';
 import { isTelemetryEnabled } from './components/PluginSettings/telemetrySettingsStore';
+import ForgetBastionMenuItem from './components/PrivateCluster/ForgetBastionMenuItem';
 import { privateClusterPreOpenHook } from './components/PrivateCluster/privateClusterPreOpen';
 import PrivateClusterStatus from './components/PrivateCluster/PrivateClusterStatus';
 import ScalingCard from './components/Scaling/ScalingCard';
@@ -363,6 +364,7 @@ if (Headlamp.isRunningAsApp()) {
   // Hybrid & Edge hook and leaves those clusters alone.
   registerClusterStatus(PrivateClusterStatus);
   registerClusterProviderPreOpen(privateClusterPreOpenHook);
+  registerClusterProviderMenuItem(ForgetBastionMenuItem);
 
   // Project details tabs wrap in TelemetryErrorBoundary, which reports
   // through the telemetry chokepoint. Telemetry is only booted in the

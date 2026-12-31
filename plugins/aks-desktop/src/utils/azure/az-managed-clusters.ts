@@ -78,7 +78,13 @@ export interface ManagedClusterDetails {
     apiServerAccessProfile?: {
       /** Whether the API server is only reachable from private networks. */
       enablePrivateCluster?: boolean | null;
+      enableVnetIntegration?: boolean | null;
+      subnetId?: string | null;
     } | null;
+    /** Subnets used by the node pools, when ARM exposes them. */
+    agentPoolProfiles?: { vnetSubnetID?: string | null }[] | null;
+    /** Resource group containing the managed VNet when no subnet was supplied. */
+    nodeResourceGroup?: string | null;
     /** Private API server FQDN, set only for private clusters. */
     privateFQDN?: string | null;
     /** Network implementation and policy-engine capabilities. */

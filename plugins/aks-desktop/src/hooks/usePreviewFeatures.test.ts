@@ -4,20 +4,16 @@
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../components/PluginSettings/previewFeaturesStore', () => {
-  const PREVIEW_FEATURES_DEFAULTS = { githubPipelines: false, upgradeInsights: false };
+vi.mock('@kinvolk/headlamp-plugin/lib', () => {
   let storedConfig: Record<string, unknown> = {};
   return {
-    PREVIEW_FEATURES_DEFAULTS,
-    previewFeaturesStore: {
-      useConfig: () => () => storedConfig,
-      get: () => storedConfig,
-      update: (partial: Record<string, unknown>) => {
-        storedConfig = { ...storedConfig, ...partial };
-      },
-      _setForTest: (config: Record<string, unknown>) => {
+    ConfigStore: class {
+      useConfig() {
+        return () => storedConfig;
+      }
+      _setForTest(config: Record<string, unknown>) {
         storedConfig = config;
-      },
+      }
     },
   };
 });
@@ -37,7 +33,11 @@ describe('usePreviewFeatures', () => {
   it('returns defaults when store is empty', () => {
     const { result } = renderHook(() => usePreviewFeatures());
 
-    expect(result.current).toEqual({ githubPipelines: false, upgradeInsights: false });
+    expect(result.current).toEqual({
+      githubPipelines: false,
+      upgradeInsights: false,
+      bastionTunnel: false,
+    });
   });
 
   it('returns stored values when present', () => {
@@ -45,12 +45,30 @@ describe('usePreviewFeatures', () => {
 
     const { result } = renderHook(() => usePreviewFeatures());
 
-    expect(result.current).toEqual({ githubPipelines: true, upgradeInsights: false });
+    expect(result.current).toEqual({
+      githubPipelines: true,
+      upgradeInsights: false,
+      bastionTunnel: false,
+    });
   });
 
   it('enables Upgrade Insights independently of GitHub Pipelines', () => {
     mockStore._setForTest({ upgradeInsights: true });
     const { result } = renderHook(() => usePreviewFeatures());
-    expect(result.current).toEqual({ githubPipelines: false, upgradeInsights: true });
+    expect(result.current).toEqual({
+      githubPipelines: false,
+      upgradeInsights: true,
+      bastionTunnel: false,
+    });
+  });
+
+  it('enables Bastion discovery without enabling other preview features', () => {
+    mockStore._setForTest({ bastionTunnel: true });
+    const { result } = renderHook(() => usePreviewFeatures());
+    expect(result.current).toEqual({
+      githubPipelines: false,
+      upgradeInsights: false,
+      bastionTunnel: true,
+    });
   });
 });

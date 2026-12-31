@@ -58,6 +58,25 @@ export default function PreviewFeaturesSettings() {
         }
         sx={{ alignItems: 'flex-start', ml: 0, mt: 1 }}
       />
+      <FormControlLabel
+        control={
+          <Switch
+            checked={config.bastionTunnel}
+            onChange={(_e, checked) => handleToggle('bastionTunnel', checked)}
+          />
+        }
+        label={
+          <Box>
+            <Typography variant="body1">{t('Bastion discovery')}</Typography>
+            <Typography variant="body2" color="text.secondary">
+              {t(
+                'Find and remember Azure Bastions for private AKS clusters. Does not connect through Bastion.'
+              )}
+            </Typography>
+          </Box>
+        }
+        sx={{ alignItems: 'flex-start', ml: 0, mt: 1 }}
+      />
     </Box>
   );
 }
