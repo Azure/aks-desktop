@@ -31,6 +31,7 @@ export default function BastionPickerDialog({
     };
     window.addEventListener('azure-auth-update', accountChanged);
     window.addEventListener('azure-account-change', accountChanged);
+    window.addEventListener('azure-subscription-account-change', accountChanged);
     setState({ phase: 'loading' });
     discoverBastions({ clusterName, subscriptionId, resourceGroup }, abort.signal).then(
       result => {
@@ -44,6 +45,7 @@ export default function BastionPickerDialog({
       abort.abort();
       window.removeEventListener('azure-auth-update', accountChanged);
       window.removeEventListener('azure-account-change', accountChanged);
+      window.removeEventListener('azure-subscription-account-change', accountChanged);
     };
   }, [clusterName, subscriptionId, resourceGroup, onClose]);
 

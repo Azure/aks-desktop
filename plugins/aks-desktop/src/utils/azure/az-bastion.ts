@@ -57,6 +57,8 @@ function invalidateCache() {
 if (typeof window !== 'undefined') {
   window.addEventListener('azure-auth-update', invalidateCache);
   window.addEventListener('azure-account-change', invalidateCache);
+  // Scoped account changes also invalidate the shared active cloud endpoints.
+  window.addEventListener('azure-subscription-account-change', invalidateCache);
 }
 
 // Validate the path shape before using service-provided IDs in requests or links.

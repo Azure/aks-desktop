@@ -161,7 +161,35 @@ describe('discoverBastions', () => {
     });
   });
 
-  it('expires cached searches after five minutes and invalidates them on an account change', async () => {
+  it.each(['azure-account-change', 'azure-subscription-account-change'])(
+    'invalidates cached searches on %s',
+    async event => {
+      await discoverBastions(scope);
+      await discoverBastions(scope);
+      expect(getManagedClusterDetails).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(
+        new CustomEvent(event, { detail: { subscriptionId: scope.subscriptionId } })
+      );
+      await discoverBastions(scope);
+      expect(getManagedClusterDetails).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('discards an in-flight result when the subscription account changes', async () => {
+    vi.mocked(queryResourceGraph).mockImplementationOnce(async () => {
+      window.dispatchEvent(
+        new CustomEvent('azure-subscription-account-change', {
+          detail: { subscriptionId: scope.subscriptionId },
+        })
+      );
+      return [candidate('stale')];
+    });
+    await expect(discoverBastions(scope)).rejects.toThrow('Azure account changed');
+    expect((await discoverBastions(scope)).usable).toEqual([]);
+    expect(queryResourceGraph).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires cached searches after five minutes', async () => {
     const now = vi.spyOn(Date, 'now');
     try {
       now.mockReturnValue(0);
@@ -172,9 +200,6 @@ describe('discoverBastions', () => {
       now.mockReturnValue(300_000);
       await discoverBastions(scope);
       expect(getManagedClusterDetails).toHaveBeenCalledTimes(2);
-      window.dispatchEvent(new Event('azure-account-change'));
-      await discoverBastions(scope);
-      expect(getManagedClusterDetails).toHaveBeenCalledTimes(3);
     } finally {
       now.mockRestore();
     }

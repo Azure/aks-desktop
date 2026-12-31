@@ -58,6 +58,22 @@ describe('BastionPickerDialog', () => {
     expect(getClusterSettings(scope.clusterName)).toEqual({});
   });
 
+  it('closes on a subscription account change even when results are already shown', async () => {
+    const { onClose } = showPicker(results({ usable: [candidate] }));
+    expect(await screen.findByRole('radio', { name: /hub-bastion/ })).toBeChecked();
+    const [, signal] = vi.mocked(discoverBastions).mock.calls[0];
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('azure-subscription-account-change', {
+          detail: { subscriptionId: scope.subscriptionId },
+        })
+      );
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(signal?.aborted).toBe(true);
+    expect(getClusterSettings(scope.clusterName)).toEqual({});
+  });
+
   it('preselects the only match, can open it in the portal, and makes no write with Remember off', async () => {
     const existing = { bastion: { id: '/bastion/old', name: 'old-bastion' }, headlampOwned: true };
     setClusterSettings(scope.clusterName, existing);
