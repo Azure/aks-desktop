@@ -12,6 +12,10 @@ import {
 } from "../../node_modules/@headlamp-k8s/headlamp-source/source/app/electron/azureOAuth";
 import { azRequestRaw } from "../../plugins/aks-desktop/src/utils/azure/az-http";
 import {
+  createNamespaceRoleAssignment,
+  verifyNamespaceAccess,
+} from "../../plugins/aks-desktop/src/utils/azure/az-namespace-access";
+import {
   ARM_SCOPE,
   getSubscriptionCredential,
 } from "../../plugins/aks-desktop/src/utils/azure/az-token";
@@ -411,5 +415,125 @@ test("the packaged OAuth IPC boundary rejects untrusted and malformed resource r
   await expect(pendingWrite).resolves.toMatchObject({
     success: false,
     error: "Azure sign-in was cancelled",
+  });
+});
+
+test("managed namespace grants verify least-privilege direct roles end to end", async () => {
+  const subscriptionId = "11111111-2222-3333-4444-555555555555";
+  const principalId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const namespaceScope =
+    `/subscriptions/${subscriptionId}/resourceGroups/group/providers/` +
+    "Microsoft.ContainerService/managedClusters/cluster/managedNamespaces/project";
+  const roleDefinitions = new Map([
+    [
+      "Azure Kubernetes Service RBAC Reader",
+      "10000000-0000-0000-0000-000000000001",
+    ],
+    [
+      "Azure Kubernetes Service Namespace User",
+      "20000000-0000-0000-0000-000000000002",
+    ],
+  ]);
+  const assignments: Array<Record<string, unknown>> = [];
+  const credential = {
+    getToken: async () => ({
+      token: "offline-token",
+      expiresOnTimestamp: Date.now() + 3_600_000,
+    }),
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (
+        url.pathname ===
+        "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/group/" +
+          "providers/Microsoft.ContainerService/managedClusters/cluster/" +
+          "managedNamespaces/project"
+      ) {
+        return new Response(JSON.stringify({ id: namespaceScope }));
+      }
+      if (url.pathname.endsWith("/roleDefinitions")) {
+        const name = new URLSearchParams(url.search)
+          .get("$filter")
+          ?.match(/roleName eq '([^']+)'/)?.[1];
+        const definitions = name
+          ? [[name, roleDefinitions.get(name)] as [string, string | undefined]]
+          : [...roleDefinitions];
+        return new Response(
+          JSON.stringify({
+            value: definitions.flatMap(([roleName, id]) =>
+              id
+                ? [
+                    {
+                      id: `/subscriptions/${subscriptionId}/providers/Microsoft.Authorization/roleDefinitions/${id}`,
+                      properties: { roleName },
+                    },
+                  ]
+                : [],
+            ),
+          }),
+        );
+      }
+      if (url.pathname.includes("/roleAssignments") && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        assignments.push({
+          id: url.pathname,
+          properties: {
+            ...body.properties,
+            scope: namespaceScope,
+          },
+        });
+        return new Response(JSON.stringify(body));
+      }
+      if (url.pathname.includes("/roleAssignments") && init?.method !== "PUT") {
+        return new Response(JSON.stringify({ value: assignments }));
+      }
+      throw new Error(`Unexpected ARM route: ${url.pathname}`);
+    }),
+  );
+
+  const options = {
+    subscriptionId,
+    clusterName: "cluster",
+    resourceGroup: "group",
+    namespaceName: "project",
+    assigneeObjectId: principalId,
+    endpoint: "https://management.azure.com",
+    audience: "https://management.azure.com/.default",
+    credential,
+  };
+  for (const role of [
+    "Azure Kubernetes Service RBAC Reader",
+    "Azure Kubernetes Service Namespace User",
+  ]) {
+    expect(
+      await createNamespaceRoleAssignment({ ...options, role }),
+    ).toMatchObject({ success: true });
+  }
+
+  const verification = {
+    ...options,
+    expectedRoles: [
+      "Azure Kubernetes Service RBAC Reader",
+      "Azure Kubernetes Service Namespace User",
+    ],
+    forbiddenRoles: ["Azure Kubernetes Service Namespace Contributor"],
+  };
+  const verified = await verifyNamespaceAccess(verification);
+  expect(verified).toMatchObject({ success: true, hasAccess: true });
+  expect(assignments).toHaveLength(2);
+  expect(
+    assignments.map((item) =>
+      (item.properties as { roleDefinitionId: string }).roleDefinitionId
+        .split("/")
+        .pop(),
+    ),
+  ).toEqual([...roleDefinitions.values()].map(String));
+
+  assignments.pop();
+  await expect(verifyNamespaceAccess(verification)).resolves.toMatchObject({
+    success: true,
+    hasAccess: false,
   });
 });

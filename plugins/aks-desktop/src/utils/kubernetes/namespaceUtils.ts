@@ -2,8 +2,11 @@
 // Licensed under the Apache 2.0.
 
 import { K8s } from '@kinvolk/headlamp-plugin/lib';
-import { apply } from '@kinvolk/headlamp-plugin/lib/ApiProxy';
-import type { ApiClient } from '@kinvolk/headlamp-plugin/lib/lib/k8s/api/v1/factories';
+import {
+  type ApiClient,
+  post as kubernetesPost,
+  put as kubernetesPut,
+} from '@kinvolk/headlamp-plugin/lib/ApiProxy';
 import type { KubeNamespace } from '@kinvolk/headlamp-plugin/lib/lib/k8s/namespace';
 import { updateManagedNamespace } from '../azure/az-namespaces';
 import {
@@ -17,6 +20,109 @@ import {
   generateNamespaceManifestObjects,
   type GenerateNamespaceManifestOptions,
 } from './namespaceManifest';
+
+const NAMESPACED_MANIFEST_APIS = {
+  ResourceQuota: ['', 'v1', 'resourcequotas'],
+  NetworkPolicy: ['networking.k8s.io', 'v1', 'networkpolicies'],
+  RoleBinding: ['rbac.authorization.k8s.io', 'v1', 'rolebindings'],
+} as const;
+const KUBERNETES_WRITE_TIMEOUT_MS = 60_000;
+
+function apiRoot(group: string, version: string): string {
+  return group ? `/apis/${group}/${version}` : `/api/${version}`;
+}
+
+function namespacedCollectionUrl(
+  api: (typeof NAMESPACED_MANIFEST_APIS)[keyof typeof NAMESPACED_MANIFEST_APIS],
+  namespace: string
+): string {
+  const [group, version, resource] = api;
+  return `${apiRoot(group, version)}/namespaces/${encodeURIComponent(namespace)}/${resource}`;
+}
+
+function namespaceUrl(namespace: string): string {
+  return `${apiRoot('', 'v1')}/namespaces/${encodeURIComponent(namespace)}`;
+}
+
+async function runKubernetesWrite<T>(
+  signal: AbortSignal | undefined,
+  write: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController();
+  const abortFromCaller = () =>
+    controller.abort(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+  if (signal?.aborted) {
+    abortFromCaller();
+  } else {
+    signal?.addEventListener('abort', abortFromCaller, { once: true });
+  }
+  const timer = setTimeout(
+    () => controller.abort(new Error('Kubernetes request timed out')),
+    KUBERNETES_WRITE_TIMEOUT_MS
+  );
+  const requestSignal = controller.signal;
+  let onAbort = () => {};
+  try {
+    requestSignal.throwIfAborted();
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(requestSignal.reason ?? new DOMException('Aborted', 'AbortError'));
+      requestSignal.addEventListener('abort', onAbort, { once: true });
+    });
+    const result = await Promise.race([write(requestSignal), aborted]);
+    requestSignal.throwIfAborted();
+    return result;
+  } catch (error) {
+    requestSignal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abortFromCaller);
+    requestSignal.removeEventListener('abort', onAbort!);
+  }
+}
+
+async function applyCancellable(
+  object: Record<string, any>,
+  clusterName: string,
+  signal?: AbortSignal
+) {
+  signal?.throwIfAborted();
+  const kind = object.kind as string;
+  const body = {
+    ...object,
+    metadata: { ...(object.metadata as Record<string, unknown>) },
+  };
+  const api = NAMESPACED_MANIFEST_APIS[kind as keyof typeof NAMESPACED_MANIFEST_APIS];
+  if (!api) {
+    throw new Error(`Unsupported namespaced manifest kind: ${kind}`);
+  }
+  const resourceVersion = body.metadata.resourceVersion;
+  delete body.metadata.resourceVersion;
+  try {
+    const collectionUrl = namespacedCollectionUrl(
+      api,
+      (body.metadata as { namespace: string }).namespace
+    );
+    return await runKubernetesWrite(signal, requestSignal =>
+      kubernetesPost(collectionUrl, body, true, { cluster: clusterName, signal: requestSignal })
+    );
+  } catch (error) {
+    const status = (error as { status?: number })?.status;
+    if (status !== 409 && status !== 403) throw error;
+    signal?.throwIfAborted();
+    body.metadata.resourceVersion = resourceVersion;
+    const metadata = body.metadata as { namespace: string; name: string };
+    const objectUrl = `${namespacedCollectionUrl(api, metadata.namespace)}/${encodeURIComponent(
+      metadata.name
+    )}`;
+    return runKubernetesWrite(signal, requestSignal =>
+      kubernetesPut(objectUrl, body as any, true, {
+        cluster: clusterName,
+        signal: requestSignal,
+      })
+    );
+  }
+}
 
 /**
  * Fetches a namespace object via the Headlamp K8s API.
@@ -51,7 +157,8 @@ export function fetchNamespaceData(name: string, cluster: string): Promise<KubeN
  */
 export async function createNamespaceAsProject(
   namespaceName: string,
-  clusterName: string
+  clusterName: string,
+  signal?: AbortSignal
 ): Promise<void> {
   const nsBody = {
     apiVersion: 'v1',
@@ -65,10 +172,11 @@ export async function createNamespaceAsProject(
     },
   };
 
-  await (K8s.ResourceClasses.Namespace.apiEndpoint as ApiClient<KubeNamespace>).post(
-    nsBody,
-    {},
-    clusterName
+  await runKubernetesWrite(signal, requestSignal =>
+    kubernetesPost(`${apiRoot('', 'v1')}/namespaces`, nsBody, true, {
+      cluster: clusterName,
+      signal: requestSignal,
+    })
   );
 }
 
@@ -77,7 +185,7 @@ export async function createNamespaceAsProject(
  * NetworkPolicy + RoleBindings) to a cluster via the Headlamp K8s API.
  *
  * This is the AKS Hybrid & Edge (Arc) counterpart to `createManagedNamespace`
- * (`az aks namespace add`): Arc clusters have no `az aks namespace` surface, so
+ * (ARM managed namespaces): Arc clusters have no managed namespace resource, so
  * the same wizard inputs are turned into native objects and applied through the
  * cluster's kubeconfig context.
  *
@@ -87,9 +195,8 @@ export async function createNamespaceAsProject(
  * it. This function is therefore not idempotent — re-running it for an existing
  * project fails on the Namespace.
  *
- * Its children are applied with Headlamp's own `apply()` helper — the same one
- * its "apply YAML" flow uses — which resolves the API endpoint from the object's
- * `apiVersion`/`kind` (so any kind works, no hand-maintained kind map).
+ * Its supported children are applied through the packaged Headlamp `ApiProxy`
+ * factory using an explicit kind-to-group/resource table.
  *
  * Objects are applied in manifest order — the `Namespace` first, then its
  * namespaced children — and the call fails fast on the first error, so a failure
@@ -101,7 +208,7 @@ export async function createNamespaceAsProject(
  */
 export async function applyNamespaceManifest(
   clusterName: string,
-  options: GenerateNamespaceManifestOptions
+  options: GenerateNamespaceManifestOptions & { signal?: AbortSignal }
 ): Promise<{ success: boolean; error?: string }> {
   const objects = generateNamespaceManifestObjects(options);
 
@@ -113,13 +220,14 @@ export async function applyNamespaceManifest(
         // this project's labels and then applying quotas and policies into it —
         // whenever the wizard's pre-check was stale or lost a race. A collision
         // must fail here instead.
-        await (K8s.ResourceClasses.Namespace.apiEndpoint as ApiClient<KubeNamespace>).post(
-          obj as any,
-          {},
-          clusterName
+        await runKubernetesWrite(options.signal, requestSignal =>
+          kubernetesPost(`${apiRoot('', 'v1')}/namespaces`, obj, true, {
+            cluster: clusterName,
+            signal: requestSignal,
+          })
         );
       } else {
-        await apply(obj as any, clusterName);
+        await applyCancellable(obj as any, clusterName, options.signal);
       }
     } catch (error) {
       const kind = (obj.kind as string) || 'resource';
@@ -151,8 +259,9 @@ export async function applyProjectLabels(options: {
   clusterName: string;
   subscriptionId: string;
   resourceGroup: string;
+  signal?: AbortSignal;
 }): Promise<void> {
-  const { namespaceName, clusterName, subscriptionId, resourceGroup } = options;
+  const { namespaceName, clusterName, subscriptionId, resourceGroup, signal } = options;
 
   const isManagedNamespace = !!subscriptionId && !!resourceGroup;
 
@@ -162,6 +271,7 @@ export async function applyProjectLabels(options: {
       clusterName,
       subscriptionId,
       resourceGroup,
+      ...(signal ? { signal } : {}),
       labels: {
         [PROJECT_ID_LABEL]: namespaceName,
         [PROJECT_MANAGED_BY_LABEL]: PROJECT_MANAGED_BY_VALUE,
@@ -180,6 +290,11 @@ export async function applyProjectLabels(options: {
       [PROJECT_MANAGED_BY_LABEL]: PROJECT_MANAGED_BY_VALUE,
     };
 
-    await K8s.ResourceClasses.Namespace.apiEndpoint.put(updatedData, {}, clusterName);
+    await runKubernetesWrite(signal, requestSignal =>
+      kubernetesPut(namespaceUrl(namespaceName), updatedData, true, {
+        cluster: clusterName,
+        signal: requestSignal,
+      })
+    );
   }
 }

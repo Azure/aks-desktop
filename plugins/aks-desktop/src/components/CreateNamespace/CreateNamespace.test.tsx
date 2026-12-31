@@ -316,7 +316,10 @@ describe('CreateNamespace telemetry', () => {
     render(<CreateNamespace />);
     completeBasics();
     submitNamespace();
+    const signal = mocks.createNamespaceAsProject.mock.calls[0][2] as AbortSignal;
+    expect(signal.aborted).toBe(false);
     clickHeaderBack();
+    expect(signal.aborted).toBe(true);
     await act(async () => {
       attempt.resolve();
       await attempt.promise;
@@ -328,6 +331,18 @@ describe('CreateNamespace telemetry', () => {
     ]);
     expect(mocks.push.mock.calls).toEqual([['/']]);
     expect(mocks.setClusterSettings).not.toHaveBeenCalled();
+  });
+
+  test('aborts the Kubernetes write when the page unmounts', () => {
+    mocks.createNamespaceAsProject.mockReturnValue(new Promise(() => {}));
+    const rendered = render(<CreateNamespace />);
+    completeBasics();
+    submitNamespace();
+    const signal = mocks.createNamespaceAsProject.mock.calls[0][2] as AbortSignal;
+
+    rendered.unmount();
+
+    expect(signal.aborted).toBe(true);
   });
 
   test('clears the success-dialog timer on unmount', async () => {

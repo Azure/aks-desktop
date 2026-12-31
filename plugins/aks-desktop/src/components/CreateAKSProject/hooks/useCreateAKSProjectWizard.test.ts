@@ -29,6 +29,7 @@ const mockAzureResourcesState = vi.hoisted(() => ({
   clusters: [] as any[],
   subscriptions: [] as AzureSubscription[],
 }));
+const mockFetchSubscriptions = vi.hoisted(() => vi.fn());
 const mockClustersConf = vi.hoisted(() => ({
   current: null as Record<string, { name: string }> | null,
 }));
@@ -125,7 +126,7 @@ vi.mock('./useAzureResources', () => ({
     clusterError: null,
     loadingClusters: false,
     totalClusterCount: 0,
-    fetchSubscriptions: vi.fn().mockResolvedValue([]),
+    fetchSubscriptions: mockFetchSubscriptions,
     fetchClusters: vi.fn().mockResolvedValue([]),
     clearClusters: vi.fn(),
     clearError: vi.fn(),
@@ -210,6 +211,7 @@ describe('useCreateAKSProjectWizard', () => {
       status: 'Enabled',
       environmentName: 'AzureCloud',
     }));
+    mockFetchSubscriptions.mockResolvedValue(mockAzureResourcesState.subscriptions);
     mockClustersConf.current = null;
     mockTrackFeature.mockImplementation(() => {});
     mockTrackError.mockImplementation(() => {});
@@ -380,6 +382,148 @@ describe('useCreateAKSProjectWizard', () => {
     expect(mockHistoryPush).not.toHaveBeenCalled();
   });
 
+  it('discards an accepted namespace checkpoint after an account change', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.mocked(useFormData).mockReturnValue({
+      formData: {
+        ...defaultFormData,
+        subscription: 'sub-123',
+        cluster: 'aks',
+        resourceGroup: 'rg',
+      } as ReturnType<typeof useFormData>['formData'],
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockImplementationOnce(async options => {
+        options.onAccepted?.({
+          waitForCompletion: vi.fn().mockResolvedValue({ success: true }),
+        });
+        return { success: false, stdout: '', stderr: '', error: 'poll unavailable' };
+      })
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    const { result } = renderHook(() => useCreateAKSProjectWizard());
+
+    await act(async () => {
+      await result.current.handleSubmit();
+    });
+    expect(result.current.creationError).toContain('poll unavailable');
+
+    await act(async () => {
+      window.dispatchEvent(new Event('azure-account-change'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      const retry = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(7_000);
+      await retry;
+    });
+
+    expect(createManagedNamespace).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes subscription tenant metadata and blocks failed refresh retries', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    vi.mocked(useFormData).mockReturnValue({
+      formData: {
+        ...defaultFormData,
+        subscription: 'sub-123',
+        cluster: 'aks',
+        resourceGroup: 'rg',
+      } as ReturnType<typeof useFormData>['formData'],
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    vi.mocked(createManagedNamespace).mockReset().mockResolvedValue({
+      success: true,
+      stdout: '',
+      stderr: '',
+    });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    const { result } = renderHook(() => useCreateAKSProjectWizard());
+    await waitFor(() => expect(mockFetchSubscriptions).toHaveBeenCalledOnce());
+
+    mockFetchSubscriptions.mockRejectedValue(new Error('account cache unavailable'));
+    await act(async () => {
+      window.dispatchEvent(new Event('azure-account-change'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await result.current.handleSubmit();
+    });
+    expect(result.current.creationError).toContain('refresh Azure subscription metadata');
+    expect(createManagedNamespace).not.toHaveBeenCalled();
+
+    mockAzureResourcesState.subscriptions = mockAzureResourcesState.subscriptions.map(
+      subscription =>
+        subscription.id === 'sub-123'
+          ? { ...subscription, tenant: 'new-tenant', environmentName: 'AzureChinaCloud' }
+          : subscription
+    );
+    mockFetchSubscriptions.mockResolvedValue(mockAzureResourcesState.subscriptions);
+    await act(async () => {
+      const retry = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(7_000);
+      await retry;
+    });
+    expect(createManagedNamespace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: 'new-tenant',
+        cloudName: 'AzureChinaCloud',
+      })
+    );
+  });
+
+  it.each(['tenant change', 'unmount'] as const)(
+    'does not resume a submission after a %s during metadata refresh',
+    async cancellation => {
+      vi.mocked(useFormData).mockReturnValue({
+        formData: {
+          ...defaultFormData,
+          subscription: 'sub-123',
+          cluster: 'aks',
+          resourceGroup: 'rg',
+        } as ReturnType<typeof useFormData>['formData'],
+        updateFormData: vi.fn(),
+        resetFormData: vi.fn(),
+        setFormDataField: vi.fn(),
+      });
+      vi.mocked(createManagedNamespace).mockReset();
+      const { result, unmount } = renderHook(() => useCreateAKSProjectWizard());
+      await waitFor(() => expect(mockFetchSubscriptions).toHaveBeenCalledOnce());
+      let finishRefresh!: (subscriptions: AzureSubscription[]) => void;
+      mockFetchSubscriptions.mockReturnValue(
+        new Promise(resolve => {
+          finishRefresh = resolve;
+        })
+      );
+
+      act(() => window.dispatchEvent(new Event('azure-account-change')));
+      const submission = result.current.handleSubmit();
+      act(() => {
+        if (cancellation === 'tenant change') {
+          window.dispatchEvent(new Event('azure-account-change'));
+        } else {
+          unmount();
+        }
+      });
+      await act(async () => {
+        finishRefresh(mockAzureResourcesState.subscriptions);
+        await submission;
+      });
+
+      expect(createManagedNamespace).not.toHaveBeenCalled();
+    }
+  );
+
   it('resumes an accepted create after the wizard timeout with a fresh signal', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     vi.mocked(useFormData).mockReturnValue({
@@ -519,6 +663,59 @@ describe('useCreateAKSProjectWizard', () => {
     });
   });
 
+  it('clears tenant-bound assignees in wizard state after leaving the Basics step', async () => {
+    const { useFormData: realUseFormData } = await vi.importActual<typeof import('./useFormData')>(
+      './useFormData'
+    );
+    vi.mocked(useFormData).mockImplementation(() =>
+      realUseFormData({
+        subscription: 'sub-123',
+        userAssignments: [{ objectId: '00000000-1111-2222-3333-444444444444', role: 'Reader' }],
+      })
+    );
+    const { result, unmount } = renderHook(() => useCreateAKSProjectWizard());
+    const accessStep = result.current.steps.indexOf('Access');
+    act(() => result.current.handleStepClick(accessStep));
+    expect(result.current.activeStep).toBe(accessStep);
+    act(() =>
+      window.dispatchEvent(
+        new CustomEvent('azure-subscription-tenant-change', {
+          detail: { subscriptionIds: ['another-subscription'] },
+        })
+      )
+    );
+    expect(result.current.formData.userAssignments).toHaveLength(1);
+
+    act(() =>
+      window.dispatchEvent(
+        new CustomEvent('azure-subscription-tenant-change', {
+          detail: { subscriptionIds: ['SUB-123'] },
+        })
+      )
+    );
+    expect(result.current.formData.userAssignments).toEqual([]);
+    expect(result.current.activeStep).toBe(accessStep);
+    unmount();
+  });
+
+  it('clears tenant-bound assignees after a global account change', async () => {
+    const { useFormData: realUseFormData } = await vi.importActual<typeof import('./useFormData')>(
+      './useFormData'
+    );
+    vi.mocked(useFormData).mockImplementation(() =>
+      realUseFormData({
+        subscription: 'sub-123',
+        userAssignments: [{ objectId: '00000000-1111-2222-3333-444444444444', role: 'Reader' }],
+      })
+    );
+    const { result, unmount } = renderHook(() => useCreateAKSProjectWizard());
+
+    act(() => window.dispatchEvent(new Event('azure-account-change')));
+
+    expect(result.current.formData.userAssignments).toEqual([]);
+    unmount();
+  });
+
   it('checks an Arc namespace only after the cluster context is connected', async () => {
     vi.useFakeTimers();
     const arcFormData = {
@@ -536,23 +733,138 @@ describe('useCreateAKSProjectWizard', () => {
       subscriptionId: 'sub-a',
       resourceGroup: 'rg-a',
     });
+
     vi.mocked(useFormData).mockReturnValue({
       formData: arcFormData,
       updateFormData: vi.fn(),
       resetFormData: vi.fn(),
       setFormDataField: vi.fn(),
     } as any);
-
     const { rerender } = renderHook(() => useCreateAKSProjectWizard());
     await act(() => vi.advanceTimersByTimeAsync(500));
     expect(mockCheckNamespaceViaK8s).not.toHaveBeenCalled();
-
     mockClustersConf.current = { 'arc-a': { name: 'arc-a' } };
     rerender();
     await act(() => vi.advanceTimersByTimeAsync(500));
-
     expect(mockCheckNamespaceViaK8s).toHaveBeenCalledWith('arc-a', 'test-project');
   });
+
+  it.each(['managed-creation', 'managed-grant', 'arc-manifest', 'arc-grant'])(
+    'stops subsequent tenant-bound grants when the selected tenant changes during %s',
+    async phase => {
+      vi.useFakeTimers();
+      const arc = phase.startsWith('arc');
+      const { useFormData: realUseFormData } = await vi.importActual<
+        typeof import('./useFormData')
+      >('./useFormData');
+      vi.mocked(useFormData).mockImplementation(() =>
+        realUseFormData({
+          ...defaultFormData,
+          subscription: 'sub-123',
+          cluster: 'cluster-a',
+          resourceGroup: 'rg-a',
+          ingress: 'AllowSameNamespace',
+          egress: 'AllowAll',
+          userAssignments: [
+            { objectId: '00000000-1111-2222-3333-444444444444', role: 'Reader' },
+            { objectId: '00000000-1111-2222-3333-555555555555', role: 'Reader' },
+          ],
+        })
+      );
+      mockAzureResourcesState.clusters = [
+        { name: 'cluster-a', resourceGroup: 'rg-a', clusterType: arc ? 'aksarc' : 'aks' },
+      ];
+      mockClustersConf.current = { 'cluster-a': { name: 'cluster-a' } };
+      mockGetClusterSettings.mockReturnValue({
+        clusterType: arc ? 'aksarc' : 'aks',
+        subscriptionId: 'sub-123',
+        resourceGroup: 'rg-a',
+        azureRegistration: { subscriptionId: 'sub-123', resourceGroup: 'rg-a' },
+      });
+      vi.mocked(createManagedNamespace).mockResolvedValue({
+        success: true,
+        stdout: '',
+        stderr: '',
+      });
+      vi.mocked(checkNamespaceExists).mockResolvedValue({
+        exists: true,
+        stdout: '',
+        stderr: '',
+      });
+      vi.mocked(createNamespaceRoleAssignment).mockResolvedValue({
+        success: true,
+        stdout: '',
+        stderr: '',
+      });
+      vi.mocked(verifyNamespaceAccess).mockResolvedValue({
+        success: true,
+        hasAccess: true,
+        stdout: '',
+        stderr: '',
+      });
+      const { result, unmount } = renderHook(() => useCreateAKSProjectWizard());
+      await act(async () => {});
+      let release!: () => void;
+      const pending = new Promise<{ success: true; accessible: true; results: [] }>(resolve => {
+        release = () => resolve({ success: true, accessible: true, results: [] });
+      });
+      const paused =
+        phase === 'managed-creation'
+          ? vi.mocked(createManagedNamespace)
+          : phase === 'managed-grant'
+          ? vi.mocked(createNamespaceRoleAssignment)
+          : phase === 'arc-manifest'
+          ? mockCheckClusterAccessible
+          : mockAssignAzureRoles;
+      paused.mockImplementationOnce(() => {
+        if (phase === 'managed-creation') {
+          window.dispatchEvent(
+            new CustomEvent('azure-subscription-tenant-change', {
+              detail: { subscriptionIds: ['sub-123'] },
+            })
+          );
+        }
+        return pending;
+      });
+      let submission!: Promise<void>;
+      await act(async () => {
+        submission = result.current.handleSubmit();
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(paused).toHaveBeenCalled();
+      act(() =>
+        window.dispatchEvent(
+          phase === 'arc-manifest'
+            ? new Event('azure-account-change')
+            : new CustomEvent('azure-subscription-tenant-change', {
+                detail: { subscriptionIds: ['SUB-123'] },
+              })
+        )
+      );
+      await act(async () => {
+        release();
+        await vi.advanceTimersByTimeAsync(7000);
+        await submission;
+      });
+      expect(result.current.formData.userAssignments).toEqual([]);
+      expect(result.current.showSuccessDialog).toBe(false);
+      expect(result.current.creationError).toContain('tenant changed');
+      expect(result.current.creationError).toContain(
+        'Inspect and recover the partially created project'
+      );
+      expect(result.current.creationError).toContain('review existing grants before retrying');
+      expect(result.current.isCreating).toBe(false);
+      if (phase === 'managed-grant') {
+        expect(createNamespaceRoleAssignment).toHaveBeenCalledOnce();
+        expect(verifyNamespaceAccess).not.toHaveBeenCalled();
+      } else {
+        expect(createNamespaceRoleAssignment).not.toHaveBeenCalled();
+      }
+      if (phase === 'arc-manifest') expect(mockApplyNamespaceManifest).not.toHaveBeenCalled();
+      if (phase === 'arc-grant') expect(mockAssignAzureRoles).toHaveBeenCalledOnce();
+      unmount();
+    }
+  );
 
   it('invalidates namespace status immediately when lookup inputs change', () => {
     vi.useFakeTimers();
@@ -1606,6 +1918,58 @@ describe('useCreateAKSProjectWizard', () => {
     expect(result.current.showSuccessDialog).toBe(true);
   });
 
+  it('retains a completed namespace checkpoint when only assignees change', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const formData = {
+      ...defaultFormData,
+      subscription: 'sub-123',
+      cluster: 'aks',
+      resourceGroup: 'rg',
+      userAssignments: [{ objectId: '00000000-1111-2222-3333-444444444444', role: 'Reader' }],
+    } as ReturnType<typeof useFormData>['formData'];
+    vi.mocked(useFormData).mockReturnValue({
+      formData,
+      updateFormData: vi.fn(),
+      resetFormData: vi.fn(),
+      setFormDataField: vi.fn(),
+    });
+    vi.mocked(createManagedNamespace)
+      .mockReset()
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(checkNamespaceExists)
+      .mockReset()
+      .mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    vi.mocked(createNamespaceRoleAssignment)
+      .mockReset()
+      .mockResolvedValueOnce({ success: false, stdout: '', stderr: '', error: 'grant failed' })
+      .mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(verifyNamespaceAccess)
+      .mockReset()
+      .mockResolvedValue({ success: true, hasAccess: true, stdout: '', stderr: '' });
+    const { result, rerender } = renderHook(() => useCreateAKSProjectWizard());
+
+    await act(async () => {
+      const first = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(7000);
+      await first;
+    });
+    expect(result.current.creationError).toContain('grant failed');
+
+    formData.userAssignments = [
+      { objectId: '11111111-2222-3333-4444-555555555555', role: 'Admin' },
+    ];
+    rerender();
+    await act(async () => {
+      const retry = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(7000);
+      await retry;
+    });
+
+    expect(createManagedNamespace).toHaveBeenCalledOnce();
+    expect(result.current.creationError).toBeNull();
+    expect(result.current.showSuccessDialog).toBe(true);
+  });
+
   it.each(
     (['accepted', 'completed'] as const).flatMap(stage =>
       (
@@ -1704,6 +2068,58 @@ describe('useCreateAKSProjectWizard', () => {
     });
     expect(createManagedNamespace).toHaveBeenCalledTimes(2);
     expect(result.current.showSuccessDialog).toBe(true);
+  });
+
+  it('retains completed success when the tenant changes during the success-dialog delay', async () => {
+    vi.useFakeTimers();
+    const { useFormData: realUseFormData } = await vi.importActual<typeof import('./useFormData')>(
+      './useFormData'
+    );
+    vi.mocked(useFormData).mockImplementation(() =>
+      realUseFormData({
+        subscription: 'sub-123',
+        cluster: 'aks-a',
+        resourceGroup: 'rg-a',
+        projectName: 'created-project',
+      })
+    );
+    vi.mocked(createManagedNamespace).mockResolvedValue({ success: true, stdout: '', stderr: '' });
+    vi.mocked(checkNamespaceExists).mockResolvedValue({ exists: true, stdout: '', stderr: '' });
+    const { result, unmount } = renderHook(() => useCreateAKSProjectWizard());
+    await act(async () => {
+      const submit = result.current.handleSubmit();
+      await vi.advanceTimersByTimeAsync(5000);
+      await submit;
+    });
+    expect(result.current.showSuccessDialog).toBe(false);
+    const signal = vi.mocked(createManagedNamespace).mock.calls.at(-1)![0].signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    mockAzureResourcesState.subscriptions = mockAzureResourcesState.subscriptions.map(
+      subscription =>
+        subscription.id === 'sub-123'
+          ? {
+              ...subscription,
+              tenant: 'new-tenant',
+              tenantName: 'New tenant',
+            }
+          : subscription
+    );
+    mockFetchSubscriptions.mockResolvedValue(mockAzureResourcesState.subscriptions);
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('azure-subscription-tenant-change', {
+          detail: { subscriptionIds: ['sub-123'] },
+        })
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    expect(result.current.creationError).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(result.current.showSuccessDialog).toBe(true);
+    expect(result.current.isCreating).toBe(false);
+    expect(createManagedNamespace).toHaveBeenCalledOnce();
+    unmount();
   });
 
   it('handleSubmit error path: sets creationError when createManagedNamespace fails', async () => {

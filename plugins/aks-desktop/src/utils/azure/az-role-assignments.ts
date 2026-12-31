@@ -160,7 +160,14 @@ function roleDefinitionKey(id: string | undefined, subscriptionId: string): stri
  */
 export async function listAzureRoleAssignmentsAtScope(
   options: AzureRoleRequestOptions & { scope: string; principalId?: string }
-): Promise<Array<{ assignment: AzureRoleAssignment; roleDefinitionName: string }>> {
+): Promise<
+  Array<{
+    assignment: AzureRoleAssignment;
+    roleDefinitionName: string;
+    /** False when only a definition ID is available, so forbidden roles cannot be ruled out. */
+    roleDefinitionResolved: boolean;
+  }>
+> {
   const { scope, subscriptionId } = validateRoleScope(options.scope);
   const { principalId } = options;
   if (principalId !== undefined && !isValidGuid(principalId)) {
@@ -191,9 +198,11 @@ export async function listAzureRoleAssignmentsAtScope(
   }
   return assignments.map(assignment => {
     const key = roleDefinitionKey(assignment.properties?.roleDefinitionId, subscriptionId);
+    const resolvedName = key ? names.get(key) : undefined;
     return {
       assignment,
-      roleDefinitionName: (key && names.get(key)) || key || '',
+      roleDefinitionName: resolvedName || key || '',
+      roleDefinitionResolved: Boolean(resolvedName),
     };
   });
 }
