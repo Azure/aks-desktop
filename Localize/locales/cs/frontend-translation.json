@@ -1378,6 +1378,7 @@
   "You don't have any notifications right now": "V tuto chvíli nemáte žádná oznámení.",
   "You don't have permission to check whether this namespace already belongs to a project": "You don't have permission to check whether this namespace already belongs to a project",
   "You don't have permissions to view this resource": "Nemáte oprávnění k zobrazení tohoto prostředku.",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
   "You have unread notifications": "Máte nepřečtená oznámení",
   "You have unsaved changes in the editor. Closing will discard them. Do you want to proceed?": "V editoru máte neuložené změny. Zavřením je zahodíte. Opravdu chcete pokračovat?",
   "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.": "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.",

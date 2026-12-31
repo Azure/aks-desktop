@@ -1378,6 +1378,7 @@
   "You don't have any notifications right now": "Anda tidak memiliki pemberitahuan apa pun saat ini",
   "You don't have permission to check whether this namespace already belongs to a project": "You don't have permission to check whether this namespace already belongs to a project",
   "You don't have permissions to view this resource": "Anda tidak memiliki izin untuk melihat sumber daya ini",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
   "You have unread notifications": "Anda memiliki pemberitahuan yang belum dibaca",
   "You have unsaved changes in the editor. Closing will discard them. Do you want to proceed?": "Anda memiliki perubahan yang belum disimpan di editor. Menutup akan membuang perubahan tersebut. Ingin melanjutkan?",
   "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.": "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.",

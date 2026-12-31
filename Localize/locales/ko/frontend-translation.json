@@ -1378,6 +1378,7 @@
   "You don't have any notifications right now": "현재 알림이 없습니다.",
   "You don't have permission to check whether this namespace already belongs to a project": "You don't have permission to check whether this namespace already belongs to a project",
   "You don't have permissions to view this resource": "이 리소스를 볼 수 있는 권한이 없습니다.",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
   "You have unread notifications": "읽지 않은 알림이 있습니다.",
   "You have unsaved changes in the editor. Closing will discard them. Do you want to proceed?": "편집기의 변경 내용을 저장하지 않았습니다. 닫으면 변경 내용이 삭제됩니다. 적용하시겠습니까?",
   "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.": "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.",

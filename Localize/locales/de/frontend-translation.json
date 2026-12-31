@@ -1378,6 +1378,7 @@
   "You don't have any notifications right now": "Sie haben im Moment keine Benachrichtigungen",
   "You don't have permission to check whether this namespace already belongs to a project": "You don't have permission to check whether this namespace already belongs to a project",
   "You don't have permissions to view this resource": "Sie sind nicht berechtigt, diese Ressource anzuzeigen",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
   "You have unread notifications": "Sie haben ungelesene Benachrichtigungen",
   "You have unsaved changes in the editor. Closing will discard them. Do you want to proceed?": "Im Editor sind nicht gespeicherte Änderungen vorhanden. Beim Schließen gehen diese verloren. Möchten Sie fortfahren?",
   "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.": "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.",

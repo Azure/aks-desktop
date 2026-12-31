@@ -1378,6 +1378,7 @@
   "You don't have any notifications right now": "您目前沒有任何通知",
   "You don't have permission to check whether this namespace already belongs to a project": "You don't have permission to check whether this namespace already belongs to a project",
   "You don't have permissions to view this resource": "您沒有權限可以檢視此資源",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
   "You have unread notifications": "您有未讀取的通知",
   "You have unsaved changes in the editor. Closing will discard them. Do you want to proceed?": "您的編輯器中有未儲存的變更。關閉將會捨棄這些變更。要繼續嗎?",
   "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.": "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.",

@@ -1378,6 +1378,7 @@
   "You don't have any notifications right now": "Du har inga meddelanden just nu",
   "You don't have permission to check whether this namespace already belongs to a project": "You don't have permission to check whether this namespace already belongs to a project",
   "You don't have permissions to view this resource": "Du har inte behörighet att visa den här resursen",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
   "You have unread notifications": "Du har olästa meddelanden",
   "You have unsaved changes in the editor. Closing will discard them. Do you want to proceed?": "Du har ändringar som inte har sparats i användarflödet. Om du stänger tas de bort. Vill du fortsätta?",
   "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.": "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.",

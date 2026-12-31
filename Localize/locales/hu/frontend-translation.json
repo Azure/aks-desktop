@@ -1378,6 +1378,7 @@
   "You don't have any notifications right now": "Jelenleg nincsenek értesítései",
   "You don't have permission to check whether this namespace already belongs to a project": "You don't have permission to check whether this namespace already belongs to a project",
   "You don't have permissions to view this resource": "Nem jogosult az erőforrás megtekintésére",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
   "You have unread notifications": "Olvasatlan értesítései vannak",
   "You have unsaved changes in the editor. Closing will discard them. Do you want to proceed?": "Nem mentett módosítások találhatók a szerkesztőben. A bezárás elveti ezeket. Biztosan folytatja?",
   "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.": "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.",

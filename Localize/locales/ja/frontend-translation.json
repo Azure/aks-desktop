@@ -1378,6 +1378,7 @@
   "You don't have any notifications right now": "現在、通知はありません",
   "You don't have permission to check whether this namespace already belongs to a project": "You don't have permission to check whether this namespace already belongs to a project",
   "You don't have permissions to view this resource": "このレポートを表示するためのアクセス許可がありません",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
   "You have unread notifications": "未読の通知があります",
   "You have unsaved changes in the editor. Closing will discard them. Do you want to proceed?": "エディターに未保存の変更があります。閉じるとそれらは破棄されます。続けますか?",
   "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.": "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.",

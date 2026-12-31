@@ -1378,6 +1378,7 @@
   "You don't have any notifications right now": "Şu anda hiç bildiriminiz yok",
   "You don't have permission to check whether this namespace already belongs to a project": "You don't have permission to check whether this namespace already belongs to a project",
   "You don't have permissions to view this resource": "Bu kaynağı görüntüleme izniniz yok",
+  "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.": "You have {{ currentVersion }}. The latest version is {{ latestVersion }}.",
   "You have unread notifications": "Okunmamış bildirimleriniz var",
   "You have unsaved changes in the editor. Closing will discard them. Do you want to proceed?": "Düzenleyicide kaydedilmemiş değişiklikleriniz var. Kapatırsanız bu değişiklikler atılır. Devam etmek istiyor musunuz?",
   "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.": "Your clusters are ready. Open one to start exploring its workloads, services, and configuration.",
