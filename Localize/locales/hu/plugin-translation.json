@@ -906,5 +906,7 @@
   "You can collapse this panel. Progress is saved and will resume when you return.": "Összecsukhatja ezt a panelt. Az állapot mentve van, és a visszatérésekor folytatódik.",
   "You need to be logged in to Azure to register AKS clusters.": "Az AKS-fürtök regisztrálásához be kell jelentkeznie az Azure-ba.",
   "Your AKS project \"{{projectName}}\" has been created and is ready to use.": "A(z) {{projectName}} AKS-projekt létrejött, és használatra kész.",
-  "Your project \"{{projectName}}\" is ready to use.": "A(z) {{projectName}} projekt használatra kész."
+  "Your project \"{{projectName}}\" is ready to use.": "A(z) {{projectName}} projekt használatra kész.",
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "",
+  "Private cluster": ""
 }

@@ -906,5 +906,7 @@
   "You can collapse this panel. Progress is saved and will resume when you return.": "您可以摺疊此面板。進度已儲存，當您回來時將會繼續。",
   "You need to be logged in to Azure to register AKS clusters.": "您必須登入 Azure 以註冊 AKS 叢集。",
   "Your AKS project \"{{projectName}}\" has been created and is ready to use.": "已建立您的 AKS 專案「{{projectName}}」且已隨時可用。",
-  "Your project \"{{projectName}}\" is ready to use.": "您的專案「{{projectName}}」已可供使用。"
+  "Your project \"{{projectName}}\" is ready to use.": "您的專案「{{projectName}}」已可供使用。",
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "",
+  "Private cluster": ""
 }

@@ -8,6 +8,7 @@ import {
   registerClusterProviderDialog,
   registerClusterProviderMenuItem,
   registerClusterProviderPreOpen,
+  registerClusterStatus,
   registerCustomCreateProject,
   registerPluginSettings,
   registerProjectDeleteButton,
@@ -47,6 +48,8 @@ import PreviewFeaturesSettings from './components/PluginSettings/PreviewFeatures
 import { previewFeaturesStore } from './components/PluginSettings/previewFeaturesStore';
 import TelemetrySettings from './components/PluginSettings/TelemetrySettings';
 import { isTelemetryEnabled } from './components/PluginSettings/telemetrySettingsStore';
+import { privateClusterPreOpenHook } from './components/PrivateCluster/privateClusterPreOpen';
+import PrivateClusterStatus from './components/PrivateCluster/PrivateClusterStatus';
 import ScalingCard from './components/Scaling/ScalingCard';
 import ScalingTab from './components/Scaling/ScalingTab';
 import TelemetryBoot from './components/TelemetryBoot';
@@ -353,6 +356,13 @@ if (Headlamp.isRunningAsApp()) {
   registerClusterProviderMenuItem(AksHybridEdgeProxyMenuItem);
   registerClusterProviderDialog(AksHybridEdgeProxyStartDialog);
   registerClusterProviderPreOpen(aksHybridEdgePreOpenHook);
+
+  // Private AKS clusters: a lock around Headlamp's Home status, with a clearer
+  // label when unavailable, plus a translated pre-open message when the API
+  // server can't be reached from this network. The hook runs after the AKS
+  // Hybrid & Edge hook and leaves those clusters alone.
+  registerClusterStatus(PrivateClusterStatus);
+  registerClusterProviderPreOpen(privateClusterPreOpenHook);
 
   // Project details tabs wrap in TelemetryErrorBoundary, which reports
   // through the telemetry chokepoint. Telemetry is only booted in the

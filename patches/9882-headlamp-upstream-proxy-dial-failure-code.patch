@@ -1,0 +1,1099 @@
+From 7ff9016b0271f3127e87430006359965badd53fa Mon Sep 17 00:00:00 2001
+From: gambtho <14336279+gambtho@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 03:28:34 +0000
+Subject: [PATCH 1/6] backend: kubeconfig: Mark cluster API dial failures
+
+Tag only proxy-generated 502s caused by DNS or TCP dial
+failures reaching the configured API server. Keep the
+response body and status unchanged and strip the reserved
+header from upstream responses before exposing the code
+to cluster API clients.
+---
+ backend/pkg/kubeconfig/kubeconfig.go          |  10 +-
+ backend/pkg/kubeconfig/proxy_error.go         | 139 ++++++++++++++++++
+ backend/pkg/kubeconfig/setupproxy_test.go     |  89 +++++++++++
+ .../api/v1/clusterRequests.failures.test.ts   |  34 +++++
+ .../src/lib/k8s/api/v1/clusterRequests.ts     |   9 ++
+ frontend/src/lib/k8s/api/v2/ApiError.tsx      |   2 +
+ 6 files changed, 281 insertions(+), 2 deletions(-)
+ create mode 100644 backend/pkg/kubeconfig/proxy_error.go
+
+diff --git a/backend/pkg/kubeconfig/kubeconfig.go b/backend/pkg/kubeconfig/kubeconfig.go
+index b192eb7b6..c5ba55d8b 100644
+--- a/backend/pkg/kubeconfig/kubeconfig.go
++++ b/backend/pkg/kubeconfig/kubeconfig.go
+@@ -1400,6 +1400,8 @@ func sandboxProxyResponses(proxy *httputil.ReverseProxy) {
+ 			}
+ 		}
+ 
++		// Only locally generated 502s can supply this code.
++		resp.Header.Del(proxyErrorHeader)
+ 		resp.Header.Set("Content-Security-Policy", "sandbox")
+ 		resp.Header.Del("Content-Security-Policy-Report-Only")
+ 		resp.Header.Set("X-Content-Type-Options", "nosniff")
+@@ -1460,6 +1462,10 @@ func (c *Context) buildProxy() (*httputil.ReverseProxy, error) {
+ 
+ 	sandboxProxyResponses(proxy)
+ 
++	if gateway, err := c.APIProxy(); err == nil && gateway == nil {
++		proxy.Transport = &traceUpstreamDial{base: proxy.Transport, target: URL}
++	}
++
+ 	if c.SharedDynamicCluster {
+ 		proxy.ErrorHandler = sharedDynamicProxyErrorHandler(c.Name)
+ 	} else {
+@@ -1482,7 +1488,7 @@ func proxyErrorHandler(contextName string) func(http.ResponseWriter, *http.Reque
+ 				"proxying cluster request")
+ 		}
+ 
+-		w.WriteHeader(http.StatusBadGateway)
++		writeProxyBadGateway(w, err)
+ 	}
+ }
+ 
+@@ -1503,7 +1509,7 @@ func sharedDynamicProxyErrorHandler(contextName string) func(http.ResponseWriter
+ 
+ 		logger.Log(logger.LevelError, map[string]string{logFieldContext: contextName}, err,
+ 			"proxying dynamic cluster request")
+-		w.WriteHeader(http.StatusBadGateway)
++		writeProxyBadGateway(w, err)
+ 	}
+ }
+ 
+diff --git a/backend/pkg/kubeconfig/proxy_error.go b/backend/pkg/kubeconfig/proxy_error.go
+new file mode 100644
+index 000000000..14765c180
+--- /dev/null
++++ b/backend/pkg/kubeconfig/proxy_error.go
+@@ -0,0 +1,139 @@
++/*
++Copyright 2026 The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package kubeconfig
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/http"
++	"net/http/httptrace"
++	"net/url"
++	"strings"
++	"sync"
++)
++
++const proxyErrorHeader = "X-Headlamp-Proxy-Error"
++
++// upstreamDialError marks a DNS or TCP dial failure observed while connecting
++// directly to the configured API server. Its details are for logging only.
++type upstreamDialError struct{ error }
++
++func (e *upstreamDialError) Unwrap() error { return e.error }
++
++func writeProxyBadGateway(w http.ResponseWriter, err error) {
++	var dialErr *upstreamDialError
++	if errors.As(err, &dialErr) {
++		w.Header().Set(proxyErrorHeader, "upstream_unreachable")
++	}
++
++	w.WriteHeader(http.StatusBadGateway)
++}
++
++// traceUpstreamDial correlates the returned error with a DNS or TCP dial error
++// from this request. A dial error alone may name only a resolved IP (or come
++// from credentials), so use the transport's connection target as well. This
++// leaves client-go's transport, proxy selection and destination policy intact.
++type traceUpstreamDial struct {
++	base   http.RoundTripper
++	target *url.URL
++}
++
++func (rt *traceUpstreamDial) RoundTrip(req *http.Request) (*http.Response, error) {
++	port := rt.target.Port()
++	if port == "" {
++		port = "80"
++		if rt.target.Scheme == "https" {
++			port = "443"
++		}
++	}
++
++	host := rt.target.Hostname()
++	targetAddr := net.JoinHostPort(host, port)
++
++	// Trace callbacks may run concurrently, even after RoundTrip returns.
++	var (
++		mu       sync.Mutex
++		direct   bool
++		observed []error
++	)
++
++	record := func(err error) {
++		mu.Lock()
++		defer mu.Unlock()
++
++		if direct && err != nil {
++			observed = append(observed, err)
++		}
++	}
++	trace := &httptrace.ClientTrace{
++		GetConn: func(addr string) {
++			mu.Lock()
++			defer mu.Unlock()
++
++			direct = strings.EqualFold(addr, targetAddr)
++		},
++		DNSDone:     func(info httptrace.DNSDoneInfo) { record(info.Err) },
++		ConnectDone: func(_, _ string, err error) { record(err) },
++	}
++
++	resp, err := rt.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
++	cause := upstreamFailureCause(err, host)
++
++	if cause == nil || req.Context().Err() != nil {
++		return resp, err
++	}
++
++	mu.Lock()
++	defer mu.Unlock()
++
++	for _, candidate := range observed {
++		if candidate == cause {
++			return resp, &upstreamDialError{err}
++		}
++	}
++
++	return resp, err
++}
++
++func upstreamFailureCause(err error, host string) error {
++	if err == nil || errors.Is(err, context.Canceled) {
++		return nil
++	}
++
++	// net/http wraps forward proxy connection errors in a non-dial OpError,
++	// even if the forward proxy and API server happen to share an address.
++	var opErr *net.OpError
++	if errors.As(err, &opErr) && opErr.Op != "dial" {
++		return nil
++	}
++
++	var dnsErr *net.DNSError
++	if errors.As(err, &dnsErr) {
++		if strings.EqualFold(dnsErr.Name, host) {
++			return dnsErr
++		}
++
++		return nil
++	}
++
++	if opErr != nil {
++		return opErr
++	}
++
++	return nil
++}
+diff --git a/backend/pkg/kubeconfig/setupproxy_test.go b/backend/pkg/kubeconfig/setupproxy_test.go
+index 4cb6ed726..dd9b9165a 100644
+--- a/backend/pkg/kubeconfig/setupproxy_test.go
++++ b/backend/pkg/kubeconfig/setupproxy_test.go
+@@ -17,11 +17,19 @@ limitations under the License.
+ package kubeconfig //nolint:testpackage // tests inspect the unexported proxy transport.
+ 
+ import (
++	"context"
++	"crypto/x509"
++	"fmt"
++	"net"
+ 	"net/http"
+ 	"net/http/httptest"
++	"net/http/httptrace"
++	"net/url"
+ 	"os"
++	"os/exec"
+ 	"path/filepath"
+ 	"strings"
++	"syscall"
+ 	"testing"
+ 
+ 	"github.com/kubernetes-sigs/headlamp/backend/pkg/logger"
+@@ -261,6 +269,86 @@ func TestProxyRequestSandboxesResponses(t *testing.T) {
+ 	}
+ }
+ 
++type proxyTestTransport func(*http.Request) (*http.Response, error)
++
++func (f proxyTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
++
++func TestProxyErrorCodeUsesOnlyObservedUpstreamFailures(t *testing.T) {
++	dns := &net.DNSError{Name: "cluster.test", Err: "no such host"}
++	otherDNS := &net.DNSError{Name: "proxy.test", Err: "no such host"}
++	refused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
++	upstream, err := url.Parse("https://cluster.test")
++	require.NoError(t, err)
++
++	for _, tt := range []struct {
++		name  string
++		addr  string
++		trace error
++		err   error
++		want  string
++	}{
++		{"DNS", "cluster.test:443", dns, fmt.Errorf("lookup: %w", dns), "upstream_unreachable"},
++		{"dial", "cluster.test:443", refused, refused, "upstream_unreachable"},
++		{"exec credentials", "", nil, &exec.Error{Name: "plugin", Err: exec.ErrNotFound}, ""},
++		{"x509", "cluster.test:443", nil, x509.UnknownAuthorityError{}, ""},
++		{"canceled", "cluster.test:443", dns, fmt.Errorf("%w: %w", dns, context.Canceled), ""},
++		{"unobserved dial", "cluster.test:443", nil, refused, ""},
++		{"other DNS host", "cluster.test:443", otherDNS, otherDNS, ""},
++		{"forward proxy", "proxy.test:443", dns, dns, ""},
++		{"same-address proxy", "cluster.test:443", refused, &net.OpError{Op: "proxyconnect", Err: refused}, ""},
++	} {
++		t.Run(tt.name, func(t *testing.T) {
++			base := proxyTestTransport(func(req *http.Request) (*http.Response, error) {
++				trace := httptrace.ContextClientTrace(req.Context())
++				trace.GetConn(tt.addr)
++
++				if dns, ok := tt.trace.(*net.DNSError); ok {
++					trace.DNSDone(httptrace.DNSDoneInfo{Err: dns})
++				} else {
++					trace.ConnectDone("tcp", "192.0.2.1:443", tt.trace)
++				}
++
++				return nil, tt.err
++			})
++			transport := &traceUpstreamDial{target: upstream, base: base}
++			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/version", nil)
++
++			resp, err := transport.RoundTrip(req)
++			if resp != nil {
++				require.NoError(t, resp.Body.Close())
++			}
++
++			require.ErrorIs(t, err, tt.err)
++
++			for _, handler := range []func(http.ResponseWriter, *http.Request, error){
++				proxyErrorHandler("test"), sharedDynamicProxyErrorHandler("test"),
++			} {
++				recorder := httptest.NewRecorder()
++				handler(recorder, req, err)
++				assert.Equal(t, http.StatusBadGateway, recorder.Code)
++				assert.Equal(t, tt.want, recorder.Header().Get("X-Headlamp-Proxy-Error"))
++				assert.Empty(t, recorder.Body.String())
++			}
++		})
++	}
++}
++
++func TestProxyRequestStripsUpstreamErrorCode(t *testing.T) {
++	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		w.Header().Set("X-Headlamp-Proxy-Error", "upstream_unreachable")
++		w.WriteHeader(http.StatusBadGateway)
++	}))
++	defer upstream.Close()
++
++	connection := &Context{Name: "upstream-502", Cluster: &api.Cluster{Server: upstream.URL}}
++	recorder := httptest.NewRecorder()
++	require.NoError(t, connection.ProxyRequest(recorder,
++		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/version", nil)))
++
++	assert.Equal(t, http.StatusBadGateway, recorder.Code)
++	assert.Empty(t, recorder.Header().Values("X-Headlamp-Proxy-Error"))
++}
++
+ func TestProxyRequestSetsSecurityHeadersOnBadGateway(t *testing.T) {
+ 	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+ 	closedURL := closed.URL
+@@ -277,6 +365,7 @@ func TestProxyRequestSetsSecurityHeadersOnBadGateway(t *testing.T) {
+ 	require.NoError(t, kContext.ProxyRequest(rec, req))
+ 
+ 	assert.Equal(t, http.StatusBadGateway, rec.Code)
++	assert.Equal(t, "upstream_unreachable", rec.Header().Get("X-Headlamp-Proxy-Error"))
+ 	assert.Empty(t, rec.Body.String())
+ 	assert.Equal(t, []string{"sandbox"}, rec.Header().Values("Content-Security-Policy"))
+ 	assert.Equal(t, []string{"nosniff"}, rec.Header().Values("X-Content-Type-Options"))
+diff --git a/frontend/src/lib/k8s/api/v1/clusterRequests.failures.test.ts b/frontend/src/lib/k8s/api/v1/clusterRequests.failures.test.ts
+index 2c538ab23..c45159f2e 100644
+--- a/frontend/src/lib/k8s/api/v1/clusterRequests.failures.test.ts
++++ b/frontend/src/lib/k8s/api/v1/clusterRequests.failures.test.ts
+@@ -134,8 +134,42 @@ describe('clusterRequest failure handling', () => {
+ 
+     expect(err.status).toBe(502);
+     expect(err.message).toContain('Failed to fetch');
++    expect(err).not.toHaveProperty('code');
+   });
+ 
++  it.each([
++    ['proxy-generated 502', 502, 'upstream_unreachable', null, 'test', false, true],
++    ['plain 502', 502, null, null, 'test', false, false],
++    ['upstream body', 502, null, { code: 'upstream_unreachable' }, 'test', false, false],
++    ['unknown header value', 502, 'other', null, 'test', false, false],
++    ['non-502 response', 403, 'upstream_unreachable', null, 'test', false, false],
++    ['non-cluster route', 502, 'upstream_unreachable', null, '', false, false],
++    ['redirected response', 502, 'upstream_unreachable', null, 'test', true, false],
++  ] as const)(
++    'only exposes the proxy error code for a trusted 502: %s',
++    async (_name, status, code, body, cluster, redirected, expected) => {
++      const response = new Response(body && JSON.stringify(body), {
++        status,
++        statusText: status === 502 ? 'Bad Gateway' : 'Forbidden',
++        headers: code ? { 'X-Headlamp-Proxy-Error': code } : {},
++      });
++      vi.spyOn(response, 'redirected', 'get').mockReturnValue(redirected);
++      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
++
++      const error = await clusterRequest('/version', { cluster }).catch(err => err);
++
++      expect(error).toMatchObject({
++        status,
++        message: response.statusText + (body ? ' - undefined' : ''),
++      });
++      if (expected) {
++        expect(error).toHaveProperty('code', 'upstream_unreachable');
++      } else {
++        expect(error).not.toHaveProperty('code');
++      }
++    }
++  );
++
+   // A request that never produced a response has no body to read, so the failure path
+   // must not try to parse one and report the parse error instead of the real cause.
+   it('does not log a body parse failure when there was no response', async () => {
+diff --git a/frontend/src/lib/k8s/api/v1/clusterRequests.ts b/frontend/src/lib/k8s/api/v1/clusterRequests.ts
+index b21a6eaa5..370441a14 100644
+--- a/frontend/src/lib/k8s/api/v1/clusterRequests.ts
++++ b/frontend/src/lib/k8s/api/v1/clusterRequests.ts
+@@ -388,6 +388,15 @@ export async function clusterRequest(
+ 
+     const error = new Error(message) as ApiError;
+     error.status = status;
++    // The cluster proxy strips this reserved header from upstream responses.
++    if (
++      cluster &&
++      status === 502 &&
++      !response.redirected &&
++      response.headers.get('X-Headlamp-Proxy-Error') === 'upstream_unreachable'
++    ) {
++      error.code = 'upstream_unreachable';
++    }
+     return Promise.reject(error);
+   }
+ 
+diff --git a/frontend/src/lib/k8s/api/v2/ApiError.tsx b/frontend/src/lib/k8s/api/v2/ApiError.tsx
+index 8ce56a451..0aa5ec106 100644
+--- a/frontend/src/lib/k8s/api/v2/ApiError.tsx
++++ b/frontend/src/lib/k8s/api/v2/ApiError.tsx
+@@ -21,6 +21,8 @@
+ export class ApiError extends Error {
+   /** HTTP status code of the error */
+   public status?: number;
++  /** Present on a proxy-generated 502 for a direct API server DNS or dial failure. */
++  public declare code?: 'upstream_unreachable';
+   /** Namespace of the requested resource */
+   public namespace?: string;
+   /** Cluster name */
+
+From 09addd920f30f79ac285ae68ef336fec865e2f92 Mon Sep 17 00:00:00 2001
+From: gambtho <14336279+gambtho@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 03:32:39 +0000
+Subject: [PATCH 2/6] backend: kubeconfig: Match internationalized API hosts
+
+Compare the proxy target in the form net/http passes to its
+dial and DNS callbacks. This keeps a failed lookup for an
+internationalized cluster hostname from losing the code.
+---
+ backend/go.mod                            |  2 +-
+ backend/pkg/kubeconfig/proxy_error.go     | 17 ++++++++++++++-
+ backend/pkg/kubeconfig/setupproxy_test.go | 25 +++++++++++++++++++++++
+ 3 files changed, 42 insertions(+), 2 deletions(-)
+
+diff --git a/backend/go.mod b/backend/go.mod
+index 76e8c5045..76f1b682b 100644
+--- a/backend/go.mod
++++ b/backend/go.mod
+@@ -46,6 +46,7 @@ require (
+ 	go.opentelemetry.io/otel/sdk v1.47.0
+ 	go.opentelemetry.io/otel/sdk/metric v1.47.0
+ 	go.opentelemetry.io/otel/trace v1.47.0
++	golang.org/x/net v0.65.0
+ 	golang.org/x/sync v0.25.0
+ 	golang.org/x/sys v0.51.0
+ 	golang.org/x/term v0.49.0
+@@ -158,7 +159,6 @@ require (
+ 	go.yaml.in/yaml/v2 v2.4.4 // indirect
+ 	go.yaml.in/yaml/v3 v3.0.5 // indirect
+ 	golang.org/x/crypto v0.61.0 // indirect
+-	golang.org/x/net v0.65.0 // indirect
+ 	google.golang.org/genproto/googleapis/api v0.0.0-20260928230214-8a89bd6388cc // indirect
+ 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc // indirect
+ 	google.golang.org/grpc v1.83.2 // indirect
+diff --git a/backend/pkg/kubeconfig/proxy_error.go b/backend/pkg/kubeconfig/proxy_error.go
+index 14765c180..19b350ef1 100644
+--- a/backend/pkg/kubeconfig/proxy_error.go
++++ b/backend/pkg/kubeconfig/proxy_error.go
+@@ -25,6 +25,9 @@ import (
+ 	"net/url"
+ 	"strings"
+ 	"sync"
++	"unicode/utf8"
++
++	"golang.org/x/net/idna"
+ )
+ 
+ const proxyErrorHeader = "X-Headlamp-Proxy-Error"
+@@ -62,7 +65,7 @@ func (rt *traceUpstreamDial) RoundTrip(req *http.Request) (*http.Response, error
+ 		}
+ 	}
+ 
+-	host := rt.target.Hostname()
++	host := proxyDialHostname(rt.target.Hostname())
+ 	targetAddr := net.JoinHostPort(host, port)
+ 
+ 	// Trace callbacks may run concurrently, even after RoundTrip returns.
+@@ -110,6 +113,18 @@ func (rt *traceUpstreamDial) RoundTrip(req *http.Request) (*http.Response, error
+ 	return resp, err
+ }
+ 
++// Match net/http's dial target: it converts non-ASCII hostnames to IDNA before
++// calling GetConn and resolving DNS, but leaves ASCII names (including IPs) alone.
++func proxyDialHostname(host string) string {
++	if len(host) != utf8.RuneCountInString(host) {
++		if ascii, err := idna.Lookup.ToASCII(host); err == nil {
++			return ascii
++		}
++	}
++
++	return host
++}
++
+ func upstreamFailureCause(err error, host string) error {
+ 	if err == nil || errors.Is(err, context.Canceled) {
+ 		return nil
+diff --git a/backend/pkg/kubeconfig/setupproxy_test.go b/backend/pkg/kubeconfig/setupproxy_test.go
+index dd9b9165a..fb6f6e226 100644
+--- a/backend/pkg/kubeconfig/setupproxy_test.go
++++ b/backend/pkg/kubeconfig/setupproxy_test.go
+@@ -24,6 +24,7 @@ import (
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"net/http/httptrace"
++	"net/http/httputil"
+ 	"net/url"
+ 	"os"
+ 	"os/exec"
+@@ -333,6 +334,30 @@ func TestProxyErrorCodeUsesOnlyObservedUpstreamFailures(t *testing.T) {
+ 	}
+ }
+ 
++func TestProxyErrorCodeForResolverFailure(t *testing.T) {
++	for _, host := range []string{"cluster.test.", "clüstér.test."} {
++		t.Run(host, func(t *testing.T) {
++			// Fail the resolver's connection without using the machine's DNS servers.
++			resolver := &net.Resolver{
++				PreferGo: true,
++				Dial: func(context.Context, string, string) (net.Conn, error) {
++					return nil, syscall.ECONNREFUSED
++				},
++			}
++			base := &http.Transport{DialContext: (&net.Dialer{Resolver: resolver}).DialContext}
++			upstream := &url.URL{Scheme: "http", Host: host}
++			proxy := httputil.NewSingleHostReverseProxy(upstream)
++			proxy.Transport = &traceUpstreamDial{base: base, target: upstream}
++			proxy.ErrorHandler = proxyErrorHandler("test")
++
++			recorder := httptest.NewRecorder()
++			proxy.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/version", nil))
++			assert.Equal(t, http.StatusBadGateway, recorder.Code)
++			assert.Equal(t, "upstream_unreachable", recorder.Header().Get(proxyErrorHeader))
++		})
++	}
++}
++
+ func TestProxyRequestStripsUpstreamErrorCode(t *testing.T) {
+ 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+ 		w.Header().Set("X-Headlamp-Proxy-Error", "upstream_unreachable")
+
+From 5f6baf422d49db172baa45d5773dc5e88258edf3 Mon Sep 17 00:00:00 2001
+From: gambtho <14336279+gambtho@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:39:56 +0000
+Subject: [PATCH 3/6] backend: cors: Expose cluster proxy errors in dev mode
+
+Expose the reserved proxy error header to cross-origin dev
+clients. Keep it visible when the cluster response also
+asks the frontend to reload plugins.
+---
+ backend/cmd/headlamp.go                   | 1 +
+ backend/cmd/headlamp_test.go              | 2 ++
+ backend/pkg/kubeconfig/kubeconfig.go      | 2 +-
+ backend/pkg/kubeconfig/proxy_error.go     | 5 +++--
+ backend/pkg/kubeconfig/setupproxy_test.go | 2 +-
+ backend/pkg/plugins/plugins.go            | 2 +-
+ backend/pkg/plugins/plugins_test.go       | 4 +++-
+ 7 files changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/backend/cmd/headlamp.go b/backend/cmd/headlamp.go
+index 6b7caf7cb..4934aa3eb 100644
+--- a/backend/cmd/headlamp.go
++++ b/backend/cmd/headlamp.go
+@@ -2021,6 +2021,7 @@ func createHeadlampHandler(ctx context.Context, config *HeadlampConfig) http.Han
+ 				"X-Headlamp-Auth-Changed",
+ 				"X-Headlamp-Identity-Unchanged",
+ 				"X-Headlamp-Connection-Capability",
++				kubeconfig.ProxyErrorHeader,
+ 				dynamicOwnerSessionHeader,
+ 				dynamicOwnerSessionExpiresHeader,
+ 			}),
+diff --git a/backend/cmd/headlamp_test.go b/backend/cmd/headlamp_test.go
+index e4506d942..b6a9b5855 100644
+--- a/backend/cmd/headlamp_test.go
++++ b/backend/cmd/headlamp_test.go
+@@ -7588,6 +7588,8 @@ func TestCreateHeadlampHandlerSetsSecurityHeaders(t *testing.T) {
+ 			handler.ServeHTTP(rr, req)
+ 
+ 			assert.Equal(t, "nosniff", rr.Header().Get("X-Content-Type-Options"))
++			assert.Equal(t, tc.devMode, strings.Contains(rr.Header().Get("Access-Control-Expose-Headers"),
++				"X-Headlamp-Proxy-Error"))
+ 
+ 			if tc.devMode {
+ 				assert.Contains(t, rr.Header().Get("Access-Control-Expose-Headers"),
+diff --git a/backend/pkg/kubeconfig/kubeconfig.go b/backend/pkg/kubeconfig/kubeconfig.go
+index c5ba55d8b..b4035dcc6 100644
+--- a/backend/pkg/kubeconfig/kubeconfig.go
++++ b/backend/pkg/kubeconfig/kubeconfig.go
+@@ -1401,7 +1401,7 @@ func sandboxProxyResponses(proxy *httputil.ReverseProxy) {
+ 		}
+ 
+ 		// Only locally generated 502s can supply this code.
+-		resp.Header.Del(proxyErrorHeader)
++		resp.Header.Del(ProxyErrorHeader)
+ 		resp.Header.Set("Content-Security-Policy", "sandbox")
+ 		resp.Header.Del("Content-Security-Policy-Report-Only")
+ 		resp.Header.Set("X-Content-Type-Options", "nosniff")
+diff --git a/backend/pkg/kubeconfig/proxy_error.go b/backend/pkg/kubeconfig/proxy_error.go
+index 19b350ef1..4727aa5bb 100644
+--- a/backend/pkg/kubeconfig/proxy_error.go
++++ b/backend/pkg/kubeconfig/proxy_error.go
+@@ -30,7 +30,8 @@ import (
+ 	"golang.org/x/net/idna"
+ )
+ 
+-const proxyErrorHeader = "X-Headlamp-Proxy-Error"
++// ProxyErrorHeader carries a Headlamp-generated cluster proxy error code.
++const ProxyErrorHeader = "X-Headlamp-Proxy-Error"
+ 
+ // upstreamDialError marks a DNS or TCP dial failure observed while connecting
+ // directly to the configured API server. Its details are for logging only.
+@@ -41,7 +42,7 @@ func (e *upstreamDialError) Unwrap() error { return e.error }
+ func writeProxyBadGateway(w http.ResponseWriter, err error) {
+ 	var dialErr *upstreamDialError
+ 	if errors.As(err, &dialErr) {
+-		w.Header().Set(proxyErrorHeader, "upstream_unreachable")
++		w.Header().Set(ProxyErrorHeader, "upstream_unreachable")
+ 	}
+ 
+ 	w.WriteHeader(http.StatusBadGateway)
+diff --git a/backend/pkg/kubeconfig/setupproxy_test.go b/backend/pkg/kubeconfig/setupproxy_test.go
+index fb6f6e226..b3c2faf5b 100644
+--- a/backend/pkg/kubeconfig/setupproxy_test.go
++++ b/backend/pkg/kubeconfig/setupproxy_test.go
+@@ -353,7 +353,7 @@ func TestProxyErrorCodeForResolverFailure(t *testing.T) {
+ 			recorder := httptest.NewRecorder()
+ 			proxy.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/version", nil))
+ 			assert.Equal(t, http.StatusBadGateway, recorder.Code)
+-			assert.Equal(t, "upstream_unreachable", recorder.Header().Get(proxyErrorHeader))
++			assert.Equal(t, "upstream_unreachable", recorder.Header().Get(ProxyErrorHeader))
+ 		})
+ 	}
+ }
+diff --git a/backend/pkg/plugins/plugins.go b/backend/pkg/plugins/plugins.go
+index c888a080a..327de9aaa 100644
+--- a/backend/pkg/plugins/plugins.go
++++ b/backend/pkg/plugins/plugins.go
+@@ -570,7 +570,7 @@ func HandlePluginReload(cache cache.Cache[interface{}], w http.ResponseWriter) {
+ 		logger.Log(logger.LevelInfo, nil, nil, "Sending reload plugins signal to frontend")
+ 
+ 		// Allow JavaScript access to X-Reload header. Because denied by default.
+-		w.Header().Set("Access-Control-Expose-Headers", "X-Reload")
++		w.Header().Add("Access-Control-Expose-Headers", "X-Reload")
+ 		w.Header().Set("X-Reload", "reload")
+ 
+ 		// set the plugin refresh key to false
+diff --git a/backend/pkg/plugins/plugins_test.go b/backend/pkg/plugins/plugins_test.go
+index 6b904e787..5eb434242 100644
+--- a/backend/pkg/plugins/plugins_test.go
++++ b/backend/pkg/plugins/plugins_test.go
+@@ -537,9 +537,11 @@ func TestHandlePluginReload(t *testing.T) {
+ 	err = ch.Set(context.Background(), plugins.PluginCanSendRefreshKey, true)
+ 	require.NoError(t, err)
+ 
+-	// check if the header X-RELOAD is set to true
++	// Reload responses must preserve the headers already exposed by CORS middleware.
++	w.Header().Set("Access-Control-Expose-Headers", "X-Headlamp-Proxy-Error")
+ 	plugins.HandlePluginReload(ch, w)
+ 	assert.Equal(t, "reload", w.Header().Get("X-RELOAD"))
++	assert.Equal(t, []string{"X-Headlamp-Proxy-Error", "X-Reload"}, w.Header().Values("Access-Control-Expose-Headers"))
+ 
+ 	// create new recorder
+ 	w = httptest.NewRecorder()
+
+From 5ae835eed0dbb9d71f33f5690f027fb601d90de8 Mon Sep 17 00:00:00 2001
+From: gambtho <14336279+gambtho@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:39:56 +0000
+Subject: [PATCH 4/6] frontend: api/v2: Preserve cluster proxy error codes
+
+Share the response checks with v1 so clusterFetch callers
+get the proxy error code without trusting plain 502s,
+redirects, or markers on non-cluster requests.
+---
+ .../src/lib/k8s/api/v1/clusterRequests.ts     | 13 +++----
+ frontend/src/lib/k8s/api/v2/ApiError.tsx      | 13 +++++++
+ frontend/src/lib/k8s/api/v2/fetch.test.ts     | 36 +++++++++++++++++++
+ frontend/src/lib/k8s/api/v2/fetch.ts          | 14 +++++---
+ 4 files changed, 62 insertions(+), 14 deletions(-)
+
+diff --git a/frontend/src/lib/k8s/api/v1/clusterRequests.ts b/frontend/src/lib/k8s/api/v1/clusterRequests.ts
+index 370441a14..d3d87f7d3 100644
+--- a/frontend/src/lib/k8s/api/v1/clusterRequests.ts
++++ b/frontend/src/lib/k8s/api/v1/clusterRequests.ts
+@@ -37,7 +37,7 @@ import { getClusterIdentityGeneration } from '../../../queryClient';
+ import { notifyTokenRefreshed } from '../../../queryClient';
+ import { usesDiscoveryServerContext } from '../../discoveryOrigin';
+ import type { KubeObjectInterface } from '../../KubeObject';
+-import type { ApiError } from '../v2/ApiError';
++import { type ApiError, getClusterProxyErrorCode } from '../v2/ApiError';
+ import { CLUSTERS_PREFIX, DEFAULT_TIMEOUT, JSON_HEADERS } from './constants';
+ import { asQuery, combinePath } from './formatUrl';
+ import type { QueryParameters } from './queryParameters';
+@@ -388,14 +388,9 @@ export async function clusterRequest(
+ 
+     const error = new Error(message) as ApiError;
+     error.status = status;
+-    // The cluster proxy strips this reserved header from upstream responses.
+-    if (
+-      cluster &&
+-      status === 502 &&
+-      !response.redirected &&
+-      response.headers.get('X-Headlamp-Proxy-Error') === 'upstream_unreachable'
+-    ) {
+-      error.code = 'upstream_unreachable';
++    const code = getClusterProxyErrorCode(response, cluster);
++    if (code) {
++      error.code = code;
+     }
+     return Promise.reject(error);
+   }
+diff --git a/frontend/src/lib/k8s/api/v2/ApiError.tsx b/frontend/src/lib/k8s/api/v2/ApiError.tsx
+index 0aa5ec106..88e8e49d1 100644
+--- a/frontend/src/lib/k8s/api/v2/ApiError.tsx
++++ b/frontend/src/lib/k8s/api/v2/ApiError.tsx
+@@ -14,6 +14,19 @@
+  * limitations under the License.
+  */
+ 
++/** Read the reserved error code, which the cluster proxy strips from upstream responses. */
++export function getClusterProxyErrorCode(response: Response, cluster?: string): ApiError['code'] {
++  if (
++    cluster &&
++    response.status === 502 &&
++    !response.redirected &&
++    response.headers.get('X-Headlamp-Proxy-Error') === 'upstream_unreachable'
++  ) {
++    return 'upstream_unreachable';
++  }
++  return undefined;
++}
++
+ /**
+  * Error with additional information about the request that casued it
+  * Used for backend response error handling
+diff --git a/frontend/src/lib/k8s/api/v2/fetch.test.ts b/frontend/src/lib/k8s/api/v2/fetch.test.ts
+index fc5dd97e1..5b564a0e0 100644
+--- a/frontend/src/lib/k8s/api/v2/fetch.test.ts
++++ b/frontend/src/lib/k8s/api/v2/fetch.test.ts
+@@ -304,6 +304,42 @@ describe('clusterFetch', () => {
+     await expect(clusterFetch(testUrl, { cluster: clusterName })).rejects.toThrow('Unreachable');
+   });
+ 
++  it.each([
++    { name: 'proxy-generated 502', expected: true },
++    { name: 'plain 502', marker: '' },
++    { name: 'body-only code', marker: '', body: { code: 'upstream_unreachable' } },
++    { name: 'unknown marker', marker: 'other' },
++    { name: 'multiple markers', marker: 'upstream_unreachable, other' },
++    { name: 'non-502 response', status: 503 },
++    { name: 'non-cluster request', cluster: '' },
++    { name: 'redirected response', redirected: true },
++  ])('only exposes the proxy error code for a trusted 502: $name', async testCase => {
++    const {
++      status = 502,
++      cluster = clusterName,
++      marker = 'upstream_unreachable',
++      body,
++      redirected,
++      expected,
++    } = testCase;
++    const path = cluster ? `/clusters/${cluster}${testUrl}` : testUrl;
++    const destination = redirected ? `${path}/redirected` : path;
++    if (redirected) {
++      nock(BASE_HTTP_URL).get(path).reply(302, undefined, { Location: destination });
++    }
++    nock(BASE_HTTP_URL)
++      .get(destination)
++      .reply(status, body, marker ? { 'X-Headlamp-Proxy-Error': marker } : {});
++
++    const error = await clusterFetch(testUrl, { cluster }).catch(err => err);
++    expect(error).toMatchObject({ status, message: 'Unreachable', cluster });
++    if (expected) {
++      expect(error).toHaveProperty('code', 'upstream_unreachable');
++    } else {
++      expect(error).not.toHaveProperty('code');
++    }
++  });
++
+   it('extracts plain text error message from non-JSON response', async () => {
+     nock(BASE_HTTP_URL)
+       .get(`/clusters/${clusterName}${testUrl}`)
+diff --git a/frontend/src/lib/k8s/api/v2/fetch.ts b/frontend/src/lib/k8s/api/v2/fetch.ts
+index cbf8dde6d..b67ad10f6 100644
+--- a/frontend/src/lib/k8s/api/v2/fetch.ts
++++ b/frontend/src/lib/k8s/api/v2/fetch.ts
+@@ -29,7 +29,7 @@ import {
+ import { getClusterIdentityGeneration } from '../../../queryClient';
+ import { notifyTokenRefreshed } from '../../../queryClient';
+ import { usesDiscoveryServerContext } from '../../discoveryOrigin';
+-import { ApiError } from './ApiError';
++import { ApiError, getClusterProxyErrorCode } from './ApiError';
+ import { makeUrl } from './makeUrl';
+ 
+ // @deprecated BASE_HTTP_URL is deprecated for Electron apps with custom ports.
+@@ -71,10 +71,9 @@ export async function backendFetch(url: string | URL, init: RequestInit = {}) {
+     response = await fetch(fullUrl, init);
+   }
+ 
++  const { cluster } = init as RequestInit & { cluster?: string };
+   if (response.headers.get('X-Headlamp-Auth-Changed') === '1') {
+-    notifyTokenRefreshed(
+-      (init as RequestInit & { cluster?: string }).cluster ?? clusterFromRequest(url)
+-    );
++    notifyTokenRefreshed(cluster ?? clusterFromRequest(url));
+   }
+ 
+   // The backend signals through this header that it wants a reload.
+@@ -121,9 +120,14 @@ export async function backendFetch(url: string | URL, init: RequestInit = {}) {
+       );
+     }
+ 
+-    throw new ApiError(maybeErrorMessage ?? 'Unreachable', {
++    const error = new ApiError(maybeErrorMessage ?? 'Unreachable', {
+       status: response.status,
+     });
++    const code = getClusterProxyErrorCode(response, cluster);
++    if (code) {
++      error.code = code;
++    }
++    throw error;
+   }
+ 
+   return response;
+
+From 47c2a8f6a36af5057597ead68850284e7908bea8 Mon Sep 17 00:00:00 2001
+From: gambtho <14336279+gambtho@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 18:43:13 +0000
+Subject: [PATCH 5/6] backend: kubeconfig: Strip proxy markers from 1xx and
+ trailers
+
+Filter the marker before forwarding informational headers and
+before announcing or copying trailers, including trailer values
+that the transport populates only after reading the body.
+---
+ backend/pkg/kubeconfig/kubeconfig.go      |  5 +-
+ backend/pkg/kubeconfig/proxy_error.go     | 46 +++++++++++
+ backend/pkg/kubeconfig/setupproxy_test.go | 94 +++++++++++++++++++++++
+ 3 files changed, 143 insertions(+), 2 deletions(-)
+
+diff --git a/backend/pkg/kubeconfig/kubeconfig.go b/backend/pkg/kubeconfig/kubeconfig.go
+index b4035dcc6..a365f504c 100644
+--- a/backend/pkg/kubeconfig/kubeconfig.go
++++ b/backend/pkg/kubeconfig/kubeconfig.go
+@@ -1400,8 +1400,7 @@ func sandboxProxyResponses(proxy *httputil.ReverseProxy) {
+ 			}
+ 		}
+ 
+-		// Only locally generated 502s can supply this code.
+-		resp.Header.Del(ProxyErrorHeader)
++		stripProxyErrorFromResponse(resp)
+ 		resp.Header.Set("Content-Security-Policy", "sandbox")
+ 		resp.Header.Del("Content-Security-Policy-Report-Only")
+ 		resp.Header.Set("X-Content-Type-Options", "nosniff")
+@@ -1466,6 +1465,8 @@ func (c *Context) buildProxy() (*httputil.ReverseProxy, error) {
+ 		proxy.Transport = &traceUpstreamDial{base: proxy.Transport, target: URL}
+ 	}
+ 
++	proxy.Transport = stripProxyErrorFromInformational{base: proxy.Transport}
++
+ 	if c.SharedDynamicCluster {
+ 		proxy.ErrorHandler = sharedDynamicProxyErrorHandler(c.Name)
+ 	} else {
+diff --git a/backend/pkg/kubeconfig/proxy_error.go b/backend/pkg/kubeconfig/proxy_error.go
+index 4727aa5bb..cabf51830 100644
+--- a/backend/pkg/kubeconfig/proxy_error.go
++++ b/backend/pkg/kubeconfig/proxy_error.go
+@@ -19,9 +19,11 @@ package kubeconfig
+ import (
+ 	"context"
+ 	"errors"
++	"io"
+ 	"net"
+ 	"net/http"
+ 	"net/http/httptrace"
++	"net/textproto"
+ 	"net/url"
+ 	"strings"
+ 	"sync"
+@@ -33,6 +35,50 @@ import (
+ // ProxyErrorHeader carries a Headlamp-generated cluster proxy error code.
+ const ProxyErrorHeader = "X-Headlamp-Proxy-Error"
+ 
++// Only locally generated 502s may carry the marker. Remove it from final
++// response headers and the announced trailer keys before ReverseProxy copies them.
++func stripProxyErrorFromResponse(resp *http.Response) {
++	resp.Header.Del(ProxyErrorHeader)
++	resp.Trailer.Del(ProxyErrorHeader)
++
++	// ReverseProxy closes the body after reading it and before copying the final
++	// trailers. Don't wrap upgrades: ReverseProxy needs the original writable body.
++	if resp.StatusCode != http.StatusSwitchingProtocols {
++		resp.Body = &proxyErrorTrailerBody{ReadCloser: resp.Body, response: resp}
++	}
++}
++
++type proxyErrorTrailerBody struct {
++	io.ReadCloser
++	response *http.Response
++}
++
++func (b *proxyErrorTrailerBody) Close() error {
++	err := b.ReadCloser.Close()
++	// Reading the body may replace the trailer map or add unannounced keys.
++	b.response.Trailer.Del(ProxyErrorHeader)
++
++	return err
++}
++
++type stripProxyErrorFromInformational struct {
++	base http.RoundTripper
++}
++
++func (rt stripProxyErrorFromInformational) RoundTrip(req *http.Request) (*http.Response, error) {
++	trace := &httptrace.ClientTrace{
++		// New trace hooks run before the existing ReverseProxy hook, which
++		// forwards informational responses without calling ModifyResponse.
++		Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
++			header.Del(ProxyErrorHeader)
++
++			return nil
++		},
++	}
++
++	return rt.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
++}
++
+ // upstreamDialError marks a DNS or TCP dial failure observed while connecting
+ // directly to the configured API server. Its details are for logging only.
+ type upstreamDialError struct{ error }
+diff --git a/backend/pkg/kubeconfig/setupproxy_test.go b/backend/pkg/kubeconfig/setupproxy_test.go
+index b3c2faf5b..af22ff08f 100644
+--- a/backend/pkg/kubeconfig/setupproxy_test.go
++++ b/backend/pkg/kubeconfig/setupproxy_test.go
+@@ -20,11 +20,13 @@ import (
+ 	"context"
+ 	"crypto/x509"
+ 	"fmt"
++	"io"
+ 	"net"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"net/http/httptrace"
+ 	"net/http/httputil"
++	"net/textproto"
+ 	"net/url"
+ 	"os"
+ 	"os/exec"
+@@ -374,6 +376,98 @@ func TestProxyRequestStripsUpstreamErrorCode(t *testing.T) {
+ 	assert.Empty(t, recorder.Header().Values("X-Headlamp-Proxy-Error"))
+ }
+ 
++func TestProxyRequestStripsUpstreamInformationalErrorCode(t *testing.T) {
++	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		w.Header().Set(ProxyErrorHeader, "upstream_unreachable")
++		w.Header().Set("Link", "</style.css>; rel=preload; as=style")
++		w.WriteHeader(http.StatusEarlyHints)
++		w.Header().Del("Link")
++		w.WriteHeader(http.StatusBadGateway)
++	}))
++	t.Cleanup(upstream.Close)
++
++	proxy := newClusterProxyTestServer(t, upstream.URL)
++
++	var hints []http.Header
++
++	trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, header textproto.MIMEHeader) error {
++		if code == http.StatusEarlyHints {
++			hints = append(hints, http.Header(header))
++		}
++
++		return nil
++	}}
++
++	resp := getClusterProxyTestResponse(t, proxy, httptrace.WithClientTrace(t.Context(), trace))
++	defer func() { assert.NoError(t, resp.Body.Close()) }()
++
++	assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
++	require.Len(t, hints, 1)
++	assert.NotEmpty(t, hints[0].Get("Link"))
++	assert.Empty(t, hints[0].Values(ProxyErrorHeader))
++	assert.Empty(t, resp.Header.Values(ProxyErrorHeader))
++}
++
++func TestProxyRequestStripsUpstreamTrailerErrorCode(t *testing.T) {
++	for _, mode := range []string{"announced", "unannounced"} {
++		t.Run(mode, func(t *testing.T) {
++			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++				const safeTrailer = "X-Test-Trailer"
++				w.Header().Add("Trailer", safeTrailer)
++
++				key := ProxyErrorHeader
++				if mode == "announced" {
++					w.Header().Add("Trailer", key)
++				} else {
++					key = http.TrailerPrefix + key
++				}
++
++				w.WriteHeader(http.StatusBadGateway)
++				_, _ = io.WriteString(w, "upstream response")
++				w.Header().Set(key, "upstream_unreachable")
++				w.Header().Set(safeTrailer, "preserved")
++			}))
++			t.Cleanup(upstream.Close)
++
++			resp := getClusterProxyTestResponse(t, newClusterProxyTestServer(t, upstream.URL), t.Context())
++			defer func() { assert.NoError(t, resp.Body.Close()) }()
++
++			assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
++			assert.NotContains(t, resp.Trailer, ProxyErrorHeader, "must not announce the reserved trailer")
++			body, err := io.ReadAll(resp.Body)
++			require.NoError(t, err)
++			assert.Equal(t, "upstream response", string(body))
++			assert.Equal(t, "preserved", resp.Trailer.Get("X-Test-Trailer"))
++			assert.NotContains(t, resp.Trailer, ProxyErrorHeader)
++		})
++	}
++}
++
++func newClusterProxyTestServer(t *testing.T, upstream string) *httptest.Server {
++	t.Helper()
++
++	connection := &Context{Name: "upstream-502", Cluster: &api.Cluster{Server: upstream}}
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if err := connection.ProxyRequest(w, r); err != nil {
++			t.Error(err)
++		}
++	}))
++	t.Cleanup(server.Close)
++
++	return server
++}
++
++func getClusterProxyTestResponse(t *testing.T, server *httptest.Server, ctx context.Context) *http.Response {
++	t.Helper()
++
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/version", nil)
++	require.NoError(t, err)
++	resp, err := server.Client().Do(req)
++	require.NoError(t, err)
++
++	return resp
++}
++
+ func TestProxyRequestSetsSecurityHeadersOnBadGateway(t *testing.T) {
+ 	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+ 	closedURL := closed.URL
+
+From 1d0f520ad5ad53908bab01149067b83222a21a1e Mon Sep 17 00:00:00 2001
+From: gambtho <14336279+gambtho@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 18:43:13 +0000
+Subject: [PATCH 6/6] backend: kubeconfig: Cover shared dynamic dial failures
+
+Use the real ProxyRequest path to distinguish a refused
+connection to an allowed destination from a policy denial.
+---
+ .../kubeconfig/kubeconfig_internal_test.go    | 32 ++++++++++++++++---
+ 1 file changed, 28 insertions(+), 4 deletions(-)
+
+diff --git a/backend/pkg/kubeconfig/kubeconfig_internal_test.go b/backend/pkg/kubeconfig/kubeconfig_internal_test.go
+index 0c1d35dc8..ceae36713 100644
+--- a/backend/pkg/kubeconfig/kubeconfig_internal_test.go
++++ b/backend/pkg/kubeconfig/kubeconfig_internal_test.go
+@@ -388,11 +388,9 @@ func TestSharedDynamicProxyReportsPolicyDenialAsForbidden(t *testing.T) {
+ 			}
+ 			require.NoError(t, connection.ConfigureSharedDynamic(test.allowances))
+ 
+-			proxy, err := connection.buildProxy()
+-			require.NoError(t, err)
+-
+ 			response := httptest.NewRecorder()
+-			proxy.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/version", nil))
++			require.NoError(t, connection.ProxyRequest(response,
++				httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/version", nil)))
+ 
+ 			assert.Equal(t, test.wantStatus, response.Code)
+ 			assert.Contains(t, response.Body.String(), test.wantBody)
+@@ -400,10 +398,36 @@ func TestSharedDynamicProxyReportsPolicyDenialAsForbidden(t *testing.T) {
+ 			assert.Equal(t, "nosniff", response.Header().Get("X-Content-Type-Options"))
+ 			assert.Empty(t, response.Header().Get("Set-Cookie"))
+ 			assert.Empty(t, response.Header().Get("Clear-Site-Data"))
++			assert.Empty(t, response.Header().Values(ProxyErrorHeader))
+ 		})
+ 	}
+ }
+ 
++func TestSharedDynamicProxyMarksAllowlistedDialFailure(t *testing.T) {
++	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
++	addr := closed.Listener.Addr().(*net.TCPAddr).AddrPort()
++	closed.Close()
++
++	connection := &Context{
++		Name:        "dynamic",
++		Source:      DynamicCluster,
++		Cluster:     &api.Cluster{Server: closed.URL},
++		KubeContext: &api.Context{},
++	}
++	require.NoError(t, connection.ConfigureSharedDynamic(networkpolicy.Allowances{
++		Networks: []netip.Prefix{netip.PrefixFrom(addr.Addr(), addr.Addr().BitLen())},
++		Ports:    []networkpolicy.PortRange{{First: addr.Port(), Last: addr.Port()}},
++	}))
++
++	response := httptest.NewRecorder()
++	require.NoError(t, connection.ProxyRequest(response,
++		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/version", nil)))
++
++	assert.Equal(t, http.StatusBadGateway, response.Code)
++	assert.Empty(t, response.Body.String())
++	assert.Equal(t, "upstream_unreachable", response.Header().Get(ProxyErrorHeader))
++}
++
+ func TestSharedDynamicProxyKeepsBadGatewayForUnreachableUpstreams(t *testing.T) {
+ 	handler := sharedDynamicProxyErrorHandler("dynamic")
+ 	response := httptest.NewRecorder()

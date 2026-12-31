@@ -654,7 +654,8 @@ export default function RegisterAKSClusterDialog({
         selectedCluster.resourceGroup,
         selectedCluster.name,
         undefined,
-        registeredClusters.has(normalizeClusterName(selectedCluster.name))
+        registeredClusters.has(normalizeClusterName(selectedCluster.name)),
+        selectedCluster.isPrivate
       );
       if (registrationRequestId !== registrationRequestIdRef.current) {
         return;

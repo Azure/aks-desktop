@@ -906,5 +906,7 @@
   "You can collapse this panel. Progress is saved and will resume when you return.": "Bu paneli daraltabilirsiniz. İlerleme kaydedilir ve geri döndüğünüzde işlem devam eder.",
   "You need to be logged in to Azure to register AKS clusters.": "AKS kümelerini kaydetmek için Azure hesabınızda oturum açmanız gerekir.",
   "Your AKS project \"{{projectName}}\" has been created and is ready to use.": "\"{{projectName}}\" AKS projeniz oluşturuldu ve kullanıma hazır.",
-  "Your project \"{{projectName}}\" is ready to use.": "\"{{projectName}}\" projeniz kullanıma hazır."
+  "Your project \"{{projectName}}\" is ready to use.": "\"{{projectName}}\" projeniz kullanıma hazır.",
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "",
+  "Private cluster": ""
 }
