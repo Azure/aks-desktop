@@ -4,7 +4,7 @@
 import { clusterAction, K8s, useTranslation } from '@kinvolk/headlamp-plugin/lib';
 import type { ApiClient } from '@kinvolk/headlamp-plugin/lib/lib/k8s/api/v1/factories';
 import type { KubeNamespace } from '@kinvolk/headlamp-plugin/lib/lib/k8s/namespace';
-import Namespace from '@kinvolk/headlamp-plugin/lib/lib/k8s/namespace';
+import type Namespace from '@kinvolk/headlamp-plugin/lib/lib/k8s/namespace';
 import { trackError } from '../../../telemetry';
 import { trackAksFeature } from '../../../telemetry/aksFeature';
 import { deleteManagedNamespace } from '../../../utils/azure/az-namespaces';

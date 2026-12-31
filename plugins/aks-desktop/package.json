@@ -38,7 +38,21 @@
       "no-barrel-files"
     ],
     "rules": {
-      "no-barrel-files/no-barrel-files": "error"
+      "no-barrel-files/no-barrel-files": "error",
+      "@typescript-eslint/no-restricted-imports": [
+        "error",
+        {
+          "patterns": [
+            {
+              "group": [
+                "@kinvolk/headlamp-plugin/lib/lib/*"
+              ],
+              "allowTypeImports": true,
+              "message": "The app does not provide this module at runtime. Import only types from it, and values from a public module such as @kinvolk/headlamp-plugin/lib/Utils."
+            }
+          ]
+        }
+      ]
     }
   },
   "overrides": {
