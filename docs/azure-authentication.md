@@ -210,8 +210,10 @@ completion notice replaces progress while the scheduled redirect is pending.
 Every nonzero command exit retains a failure marker, even with warning-only stderr;
 failed CLI cleanup remains retryable except for the known no-active-account case.
 
-A verified CLI sign-in requires both the account binding and the permission to
-be saved and read back. If either fails, restore application storage and retry.
+A verified CLI sign-in advances the shared policy revision while CLI reuse is
+blocked. A login started in another window against the old revision cannot
+overwrite the new account. The revision, account binding and permission must
+all be saved and read back. If that fails, restore application storage and retry.
 Only legacy callers without an account binding can retain an explicit CLI
 choice in memory if writing the policy fails.
 Every persisted native-login/sign-out block also advances a non-sensitive revision,

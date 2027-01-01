@@ -364,6 +364,27 @@ describe('Azure authentication policy across renderer reloads', () => {
     expect(first.isImplicitAzureCliBlocked()).toBe(true);
   });
 
+  test('a late CLI login cannot replace a verified identity saved by another window', async () => {
+    const first = await import('./azure-auth-policy');
+    await first.blockImplicitAzureCli();
+    const pending = first.captureImplicitAzureCliPolicy();
+    vi.resetModules();
+    const second = await import('./azure-auth-policy');
+    const current = second.captureImplicitAzureCliPolicy();
+    const identity = {
+      username: CLI_ACCOUNT.user.name,
+      tenantId: CLI_ACCOUNT.tenantId,
+      environmentName: CLI_ACCOUNT.cloudName,
+    };
+
+    await expect(second.allowImplicitAzureCli(current, undefined, identity)).resolves.toBe(true);
+    await expect(
+      first.allowImplicitAzureCli(pending, undefined, { ...identity, username: 'late@example.com' })
+    ).resolves.toBe(false);
+    expect(second.getAzureCliFallbackIdentity()).toEqual(identity);
+    expect(second.isImplicitAzureCliBlocked()).toBe(false);
+  });
+
   test('a CLI login does not change policy after its initiating UI becomes inactive', async () => {
     const policy = await import('./azure-auth-policy');
     await policy.blockImplicitAzureCli();
@@ -372,7 +393,7 @@ describe('Azure authentication policy across renderer reloads', () => {
     expect(policy.isImplicitAzureCliBlocked()).toBe(true);
   });
 
-  test.each(['throw', 'ignore', 'ignore allow'])(
+  test.each(['throw', 'ignore', 'ignore allow', 'ignore revision'])(
     'keeps a verified CLI choice blocked when identity storage fails (%s)',
     async failure => {
       const app = await reload();
@@ -385,6 +406,10 @@ describe('Azure authentication policy across renderer reloads', () => {
       };
       const set = localStorage.setItem.bind(localStorage);
       const write = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+        if (failure === 'ignore revision') {
+          if (key !== 'aks-desktop:azure-auth-policy-revision') set(key, value);
+          return;
+        }
         if (failure === 'ignore allow') {
           if (value !== 'cli-allowed') set(key, value);
           return;
@@ -402,9 +427,10 @@ describe('Azure authentication policy across renderer reloads', () => {
       write.mockRestore();
       const reloaded = await reload();
       expect(reloaded.policy.isImplicitAzureCliBlocked()).toBe(true);
-      await expect(
-        reloaded.native.allowAzureCliFallback(snapshot, undefined, identity)
-      ).resolves.toBe(true);
+      const retry = reloaded.policy.captureImplicitAzureCliPolicy();
+      await expect(reloaded.native.allowAzureCliFallback(retry, undefined, identity)).resolves.toBe(
+        true
+      );
       expect(reloaded.policy.getAzureCliFallbackIdentity()).toEqual(identity);
     }
   );

@@ -219,6 +219,11 @@ export async function allowImplicitAzureCli(
         explicitWriteFailed = false;
         const serialized = JSON.stringify(identity);
         localStorage.setItem(POLICY_KEY, CLI_BLOCKED);
+        if (localStorage.getItem(POLICY_KEY) !== CLI_BLOCKED) return false;
+        // Retire other windows' pre-login snapshots before publishing this binding.
+        const revision = crypto.randomUUID();
+        localStorage.setItem(POLICY_REVISION_KEY, revision);
+        if (localStorage.getItem(POLICY_REVISION_KEY) !== revision) return false;
         localStorage.setItem(CLI_IDENTITY_KEY, serialized);
         if (localStorage.getItem(CLI_IDENTITY_KEY) !== serialized) return false;
         localStorage.setItem(POLICY_KEY, CLI_ALLOWED);
