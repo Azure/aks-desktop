@@ -148,6 +148,65 @@ describe('native Azure and preview gates', () => {
 
 describe('inventory and account isolation', () => {
   it.each(['azure-account-change', 'azure-subscription-tenant-change'])(
+    'refreshes a listed but unselected subscription on %s without discarding the workspace',
+    async event => {
+      const other = { id: 'subscription-b', name: 'Other subscription', tenantId: 'old' };
+      const updated = { ...other, tenantId: 'replacement' };
+      mocks.subscriptions
+        .mockResolvedValueOnce([subscription, other])
+        .mockResolvedValue([subscription, updated]);
+      const current = provider();
+      mocks.createProvider.mockReturnValueOnce(current);
+      renderPage();
+      await loadSubscriptions();
+      const table = await screen.findByRole('table');
+
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent(event, { detail: { subscriptionIds: ['SUBSCRIPTION-B'] } })
+        );
+      });
+      const otherCheckbox = screen.getByRole<HTMLInputElement>('checkbox', {
+        name: /Other subscription/,
+      });
+      await waitFor(() => expect(otherCheckbox.disabled).toBe(false));
+      expect(mocks.subscriptions).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('table')).toBe(table);
+      expect(current.listClusters).toHaveBeenCalledOnce();
+      expect(mocks.createProvider).toHaveBeenCalledOnce();
+
+      fireEvent.click(otherCheckbox);
+      fireEvent.click(screen.getByRole('button', { name: 'Load selected subscriptions' }));
+      expect(mocks.createProvider).toHaveBeenLastCalledWith([subscription, updated]);
+    }
+  );
+
+  it('prevents applying stale inventory during a refresh and after a failed read', async () => {
+    let fail!: (error: Error) => void;
+    mocks.subscriptions
+      .mockResolvedValueOnce([subscription])
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValue([{ ...subscription, tenantId: 'new' }]);
+    renderPage();
+    const checkbox = await screen.findByRole<HTMLInputElement>('checkbox', {
+      name: /Test subscription/,
+    });
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('azure-account-change', { detail: { subscriptionIds: [subscription.id] } })
+      );
+    });
+    expect(checkbox.disabled).toBe(true);
+    await act(async () => fail(new Error('Discovery failed')));
+    expect(checkbox.disabled).toBe(true);
+    expect(mocks.createProvider).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(checkbox.disabled).toBe(false));
+    await loadSubscriptions();
+    expect(mocks.createProvider).toHaveBeenCalledWith([{ ...subscription, tenantId: 'new' }]);
+  });
+
+  it.each(['azure-account-change', 'azure-subscription-tenant-change'])(
     'retires an applied non-default subscription and reloads its binding on %s',
     async event => {
       const { useAzureAuth } = await vi.importActual<typeof import('../../hooks/useAzureAuth')>(

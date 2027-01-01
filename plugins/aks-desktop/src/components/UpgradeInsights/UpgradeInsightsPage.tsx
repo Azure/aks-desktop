@@ -137,6 +137,10 @@ function SubscriptionSession({
         applied.some(({ id }) => isAzureAuthEventRelevant(event, id))
       ) {
         onBindingsChanged();
+      } else if (subscriptions.some(({ id }) => isAzureAuthEventRelevant(event, id))) {
+        // Refresh the picker without unmounting an unaffected readiness workspace.
+        setLoading(true);
+        setRetry(n => n + 1);
       }
     };
     window.addEventListener('azure-auth-update', invalidateBindings);
@@ -147,7 +151,7 @@ function SubscriptionSession({
       window.removeEventListener('azure-account-change', invalidateBindings);
       window.removeEventListener(AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT, invalidateBindings);
     };
-  }, [selectedIds, applied, onBindingsChanged]);
+  }, [selectedIds, applied, subscriptions, onBindingsChanged]);
 
   useEffect(() => {
     let active = true;

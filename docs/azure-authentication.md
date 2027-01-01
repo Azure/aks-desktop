@@ -159,7 +159,9 @@ or discard unrelated subscriptions' pending Graph lookups.
 Upgrade Insights also tracks the subscriptions selected or applied in its
 workspace. A change affecting one of them cancels pending work, clears stored
 results from the page and reloads the available subscriptions. Select the
-subscriptions again to start a new workspace.
+subscriptions again to start a new workspace. If only an unselected subscription
+changes, the list refreshes without interrupting the current workspace. Selection
+stays disabled until the refresh succeeds; use **Retry** if it fails.
 Resolved cluster context refreshes only for its subscription's tenant changes,
 preserving open pipeline-wizard state on unrelated events. Unresolved context
 still refreshes because its owning subscription is not yet known.
