@@ -1,4 +1,5 @@
 {
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.",
   "(already enabled)": "(sudah diaktifkan)",
   "(existing — enter value to overwrite)": "(ada — masukkan nilai untuk ditimpa)",
   "{{count}} cluster(s) hidden — no Azure Entra ID_one": "{{count}} kluster disembunyikan — tidak ada Azure Entra ID",
@@ -608,6 +609,7 @@
   "Preview and basic validation before apply": "Pratinjau dan validasi dasar sebelum diterapkan",
   "Preview Features": "Fitur Pratinjau",
   "Principal": "Prinsipal",
+  "Private cluster": "Private cluster",
   "Project '{{name}}' successfully imported": "Proyek '{{name}}' berhasil diimpor",
   "Project Basics": "Dasar Proyek",
   "Project Created Successfully!": "Proyek Berhasil Dibuat!",

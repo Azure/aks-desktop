@@ -1,4 +1,5 @@
 {
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.",
   "(already enabled)": "(已啟用)",
   "(existing — enter value to overwrite)": "(現有 - 輸入要覆寫的值)",
   "{{count}} cluster(s) hidden — no Azure Entra ID_one": "已隱藏 {{count}} 個叢集 - 沒有 Azure Entra ID",
@@ -608,6 +609,7 @@
   "Preview and basic validation before apply": "在套用前預覽和基本驗證",
   "Preview Features": "預覽功能",
   "Principal": "主體",
+  "Private cluster": "Private cluster",
   "Project '{{name}}' successfully imported": "已成功匯入專案 '{{name}}'",
   "Project Basics": "專案基本資料",
   "Project Created Successfully!": "已成功建立專案!",

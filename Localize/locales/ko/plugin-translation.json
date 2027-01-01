@@ -1,4 +1,5 @@
 {
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.",
   "(already enabled)": "(이미 활성화됨)",
   "(existing — enter value to overwrite)": "(기존 — 덮어쓸 값 입력)",
   "{{count}} cluster(s) hidden — no Azure Entra ID_one": "{{count}}개의 클러스터 숨김 - Azure Entra ID 없음",
@@ -608,6 +609,7 @@
   "Preview and basic validation before apply": "적용하기 전 미리 보기 및 기본 유효성 검사",
   "Preview Features": "미리 보기 기능",
   "Principal": "보안 주체",
+  "Private cluster": "Private cluster",
   "Project '{{name}}' successfully imported": "'{{name}}' 프로젝트를 가져옴",
   "Project Basics": "Project 기본 사항",
   "Project Created Successfully!": "프로젝트를 만들었습니다!",

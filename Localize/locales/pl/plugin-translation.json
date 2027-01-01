@@ -1,4 +1,5 @@
 {
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.",
   "(already enabled)": "(już włączone)",
   "(existing — enter value to overwrite)": "(istniejące — wpisz wartość, aby zastąpić)",
   "{{count}} cluster(s) hidden — no Azure Entra ID_one": "Ukryte klastry: {{count}} — brak usługi Azure Entra ID",
@@ -608,6 +609,7 @@
   "Preview and basic validation before apply": "Wersja zapoznawcza i podstawowa weryfikacja przed zastosowaniem",
   "Preview Features": "Funkcje w wersji zapoznawczej",
   "Principal": "Podmiot zabezpieczeń",
+  "Private cluster": "Private cluster",
   "Project '{{name}}' successfully imported": "Projekt „{{name}}” został pomyślnie zaimportowany",
   "Project Basics": "Podstawowe informacje o programie Project",
   "Project Created Successfully!": "Pomyślnie utworzono projekt!",

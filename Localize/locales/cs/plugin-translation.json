@@ -1,4 +1,5 @@
 {
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.",
   "(already enabled)": "(již povoleno)",
   "(existing — enter value to overwrite)": "(existující – zadejte hodnotu, která se má přepsat)",
   "{{count}} cluster(s) hidden — no Azure Entra ID_one": "Byl skryt tento počet clusterů: {{count}} – bez ID Azure Entra",
@@ -608,6 +609,7 @@
   "Preview and basic validation before apply": "Náhled a základní ověření před použitím",
   "Preview Features": "Funkce Preview",
   "Principal": "Objekt zabezpečení",
+  "Private cluster": "Private cluster",
   "Project '{{name}}' successfully imported": "Projekt {{name}} byl úspěšně importován",
   "Project Basics": "Základy projektu",
   "Project Created Successfully!": "Projekt se úspěšně vytvořil!",

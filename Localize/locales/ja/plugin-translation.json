@@ -1,4 +1,5 @@
 {
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.",
   "(already enabled)": "(既に有効です)",
   "(existing — enter value to overwrite)": "(既存 — 上書きする値を入力します)",
   "{{count}} cluster(s) hidden — no Azure Entra ID_one": "{{count}} 個のクラスターが非表示です - Azure Entra ID がありません",
@@ -608,6 +609,7 @@
   "Preview and basic validation before apply": "適用前のプレビューと基本的な検証",
   "Preview Features": "プレビュー機能",
   "Principal": "プリンシパル",
+  "Private cluster": "Private cluster",
   "Project '{{name}}' successfully imported": "プロジェクト '{{name}}' が正常にインポートされました",
   "Project Basics": "プロジェクトの基本情報",
   "Project Created Successfully!": "プロジェクトが正常に作成されました。",

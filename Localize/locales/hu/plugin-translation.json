@@ -1,4 +1,5 @@
 {
+  "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.": "“{{cluster}}” has a private API server, so AKS desktop can't reach it from this network. Connect from a network that can reach it.",
   "(already enabled)": "(már engedélyezve van)",
   "(existing — enter value to overwrite)": "(meglévő – írja be a felülírandó értéket)",
   "{{count}} cluster(s) hidden — no Azure Entra ID_one": "{{count}} fürt rejtett – nincs Azure Entra-ID",
@@ -608,6 +609,7 @@
   "Preview and basic validation before apply": "Előnézet és alapszintű ellenőrzés alkalmazás előtt",
   "Preview Features": "Előzetes funkciók",
   "Principal": "Alkalmazáspéldány",
+  "Private cluster": "Private cluster",
   "Project '{{name}}' successfully imported": "A(z) {{name}} projekt sikeresen importálva",
   "Project Basics": "A Project alapadatai",
   "Project Created Successfully!": "Projekt sikeresen létrehozva!",
