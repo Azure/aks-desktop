@@ -67,6 +67,7 @@ function CreateNamespaceContent() {
   const isMountedRef = useRef(true);
   const submissionInFlightRef = useRef(false);
   const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const submissionControllerRef = useRef<AbortController | null>(null);
 
   useTelemetryFeatureOpened('aksd.namespace-create');
 
@@ -75,6 +76,7 @@ function CreateNamespaceContent() {
     return () => {
       isMountedRef.current = false;
       attemptState.invalidate();
+      submissionControllerRef.current?.abort();
       if (successTimerRef.current !== null) {
         clearTimeout(successTimerRef.current);
         successTimerRef.current = null;
@@ -135,6 +137,9 @@ function CreateNamespaceContent() {
     if (!validation.isValid || submissionInFlightRef.current) return;
 
     const attemptGeneration = attemptState.start();
+    const submissionController = new AbortController();
+    submissionControllerRef.current?.abort();
+    submissionControllerRef.current = submissionController;
     submissionInFlightRef.current = true;
     if (successTimerRef.current !== null) {
       clearTimeout(successTimerRef.current);
@@ -150,7 +155,7 @@ function CreateNamespaceContent() {
       setCreationError(null);
       setCreationProgress(`${t('Creating namespace')}...`);
 
-      await createNamespaceAsProject(namespaceName, selectedCluster);
+      await createNamespaceAsProject(namespaceName, selectedCluster, submissionController.signal);
       if (!isCurrentActiveAttempt()) return;
 
       setCreationProgress(`${t('Updating local settings')}...`);
@@ -183,10 +188,15 @@ function CreateNamespaceContent() {
       setCreationError(error instanceof Error ? error.message : t('Failed to create namespace'));
       setIsCreating(false);
       setCreationProgress('');
+    } finally {
+      if (submissionControllerRef.current === submissionController) {
+        submissionControllerRef.current = null;
+      }
     }
   };
 
   const onBack = () => {
+    submissionControllerRef.current?.abort();
     if (attemptState.cancel()) {
       submissionInFlightRef.current = false;
       if (successTimerRef.current !== null) {

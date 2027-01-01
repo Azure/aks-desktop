@@ -14,6 +14,7 @@ import {
   type ManagedNamespaceCreation,
 } from '../../../utils/azure/az-namespaces';
 import { registerContainerServiceProvider } from '../../../utils/azure/az-resource-providers';
+import { AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT } from '../../../utils/azure/az-token';
 import { computeArcProjectRoles } from '../../../utils/azure/identityRoles';
 import { assignRolesToNamespace } from '../../../utils/azure/roleAssignment';
 import {
@@ -161,8 +162,13 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
 
   const [activeStep, setActiveStep] = useState(0);
   const [isCreating, setIsCreating] = useState(false);
+  const creatingRef = useRef(false);
   const [creationProgress, setCreationProgress] = useState('');
   const [creationError, setCreationError] = useState<string | null>(null);
+  const azureResources = useAzureResources();
+  const [subscriptionMetadataFresh, setSubscriptionMetadataFresh] = useState(
+    () => azureResources.subscriptions.length > 0
+  );
   const [scopeAdoptionError, setScopeAdoptionError] = useState<string | null>(null);
   // Non-fatal problems from a project that was still created — e.g. a grant that
   // could not be made or could not be verified.
@@ -181,6 +187,7 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
     | { key: string; stage: 'completed' }
     | null
   >(null);
+  const tenantRevisionRef = useRef(0);
   // Live accessibility of the selected Arc (AKS Hybrid & Edge) cluster, determined
   // by a real Kubernetes API probe rather than a cached Arc heartbeat. `accessible`
   // is `null` when not applicable (managed cluster, none selected, or not connected).
@@ -195,23 +202,100 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
   // on the subscription effect below for what this does and doesn't guarantee.
   const registrationRef = useRef<Promise<void> | null>(null);
   const registrationAbortRef = useRef<AbortController | null>(null);
+  const submissionRegistrationAbortRef = useRef<AbortController | null>(null);
 
   // Track the 2-second success-dialog delay timer so it can be cleared on unmount,
   // preventing a setState call on an unmounted component (React warning / memory leak).
   const successTimeoutRef = useRef<number | undefined>(undefined);
+  const subscriptionRefreshRef = useRef(0);
+
+  const refreshSubscriptionMetadata = React.useCallback(
+    async (invalidate = true) => {
+      const refreshId = ++subscriptionRefreshRef.current;
+      if (invalidate) setSubscriptionMetadataFresh(false);
+      try {
+        const subscriptions = await azureResources.fetchSubscriptions();
+        if (refreshId === subscriptionRefreshRef.current) {
+          setSubscriptionMetadataFresh(true);
+        }
+        return subscriptions;
+      } catch (error) {
+        if (refreshId === subscriptionRefreshRef.current) {
+          setSubscriptionMetadataFresh(false);
+        }
+        throw error;
+      }
+    },
+    [azureResources.fetchSubscriptions]
+  );
 
   useEffect(() => {
     safelyTrackFeature({ feature: 'aksd.project-create', status: 'opened' });
   }, []);
 
   const { formData, updateFormData } = useFormData();
-  const azureResources = useAzureResources();
+
+  useEffect(() => {
+    const handleTenantChange = (event: Event) => {
+      const subscriptionIds =
+        event instanceof CustomEvent && Array.isArray(event.detail?.subscriptionIds)
+          ? event.detail.subscriptionIds
+          : undefined;
+      if (
+        subscriptionIds &&
+        !subscriptionIds.some(
+          (id: unknown) =>
+            typeof id === 'string' && id.toLowerCase() === formData.subscription.toLowerCase()
+        )
+      ) {
+        return;
+      }
+      tenantRevisionRef.current++;
+      const namespaceWasCompleted = namespaceCreationRef.current?.stage === 'completed';
+      namespaceCreationRef.current = null;
+      if (!namespaceWasCompleted || successTimeoutRef.current === undefined) {
+        registrationAbortRef.current?.abort();
+        submissionRegistrationAbortRef.current?.abort();
+      }
+      void refreshSubscriptionMetadata().catch(error => {
+        if (creatingRef.current) {
+          setCreationError(
+            t(
+              'Could not refresh Azure subscription metadata after the account change: {{message}}',
+              {
+                message: error instanceof Error ? error.message : t('Unknown error'),
+              }
+            )
+          );
+        }
+      });
+      if (!creatingRef.current) return;
+      clearTimeout(successTimeoutRef.current);
+      if (creatingRef.current) {
+        creatingRef.current = false;
+        setIsCreating(false);
+        setCreationProgress('');
+        setCreationError(
+          t(
+            'Azure tenant changed. Project creation stopped; resources and access grants may already exist. Inspect and recover the partially created project and review existing grants before retrying.'
+          )
+        );
+      }
+    };
+    window.addEventListener(AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT, handleTenantChange);
+    window.addEventListener('azure-account-change', handleTenantChange);
+    return () => {
+      window.removeEventListener(AZURE_SUBSCRIPTION_TENANT_CHANGE_EVENT, handleTenantChange);
+      window.removeEventListener('azure-account-change', handleTenantChange);
+    };
+  }, [formData.subscription, refreshSubscriptionMetadata, t]);
+
   const registrationSubscription = azureResources.subscriptions.find(
     subscription => subscription.id === formData.subscription
   );
   const registrationTenant = registrationSubscription?.tenant;
   const registrationCloud = registrationSubscription?.environmentName;
-  const namespaceCreationKey = JSON.stringify([
+  const namespaceSettingsKey = JSON.stringify([
     formData.subscription,
     formData.resourceGroup,
     formData.cluster,
@@ -223,6 +307,14 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
     formData.memoryLimit,
     formData.ingress,
     formData.egress,
+  ]);
+  const namespaceSettingsKeyRef = useRef(namespaceSettingsKey);
+  namespaceSettingsKeyRef.current = namespaceSettingsKey;
+  const submissionTargetKey = JSON.stringify([namespaceSettingsKey, formData.userAssignments]);
+  const submissionTargetKeyRef = useRef(submissionTargetKey);
+  submissionTargetKeyRef.current = submissionTargetKey;
+  const namespaceCreationKey = JSON.stringify([
+    namespaceSettingsKey,
     registrationTenant,
     registrationCloud,
   ]);
@@ -230,6 +322,7 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
     namespaceCreationRef.current = null;
     if (submissionInProgressRef.current !== null) {
       registrationAbortRef.current?.abort();
+      submissionRegistrationAbortRef.current?.abort();
     }
   }, [namespaceCreationKey]);
   const clusterCapabilities = useClusterCapabilities();
@@ -284,8 +377,8 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
   );
 
   useEffect(() => {
-    azureResources.fetchSubscriptions();
-  }, []);
+    void refreshSubscriptionMetadata(false).catch(() => undefined);
+  }, [refreshSubscriptionMetadata]);
 
   /**
    * @param subscriptionId - Current selection; empty skips provider registration.
@@ -332,7 +425,9 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
     clusterCapabilities.clearCapabilities();
     return () => {
       controller.abort();
-      registrationAbortRef.current?.abort();
+      if (registrationAbortRef.current === controller) {
+        registrationAbortRef.current.abort();
+      }
     };
   }, [formData.subscription, registrationTenant, registrationCloud, startProviderRegistration]);
 
@@ -414,6 +509,8 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
     return () => {
       isMountedRef.current = false;
       clearTimeout(successTimeoutRef.current);
+      registrationAbortRef.current?.abort();
+      submissionRegistrationAbortRef.current?.abort();
     };
   }, []);
 
@@ -503,23 +600,80 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
     )
       return;
     submissionInProgressRef.current = namespaceCreationKey;
-    if (registrationAbortRef.current?.signal.aborted) {
-      startProviderRegistration(formData.subscription, registrationTenant, registrationCloud);
-    }
-    clearTimeout(successTimeoutRef.current);
     const submissionId = ++submissionIdRef.current;
-    /** @returns Whether this attempt may safely update the mounted wizard's state. */
+    const tenantRevision = tenantRevisionRef.current;
+    const isCurrentTenant = () => tenantRevisionRef.current === tenantRevision;
+    const capturedSubmissionTargetKey = submissionTargetKey;
+    const capturedNamespaceSettingsKey = namespaceSettingsKey;
+    const ownsSubmission = () => isMountedRef.current && submissionIdRef.current === submissionId;
     const isCurrentSubmission = () =>
-      isMountedRef.current && submissionIdRef.current === submissionId;
+      ownsSubmission() &&
+      isCurrentTenant() &&
+      submissionTargetKeyRef.current === capturedSubmissionTargetKey;
+    let submissionRegistrationTenant = registrationTenant;
+    let submissionRegistrationCloud = registrationCloud;
+    if (
+      !isArcCluster &&
+      formData.subscription &&
+      (!subscriptionMetadataFresh || !submissionRegistrationTenant || !submissionRegistrationCloud)
+    ) {
+      try {
+        const refreshedSubscriptions = await refreshSubscriptionMetadata();
+        const refreshedSubscription = refreshedSubscriptions.find(
+          subscription => subscription.id === formData.subscription
+        );
+        if (!refreshedSubscription?.tenant || !refreshedSubscription.environmentName) {
+          throw new Error(t('Selected subscription metadata is unavailable'));
+        }
+        submissionRegistrationTenant = refreshedSubscription.tenant;
+        submissionRegistrationCloud = refreshedSubscription.environmentName;
+        if (!isCurrentSubmission()) {
+          if (submissionInProgressRef.current === namespaceCreationKey) {
+            submissionInProgressRef.current = null;
+          }
+          return;
+        }
+        startProviderRegistration(
+          formData.subscription,
+          submissionRegistrationTenant,
+          submissionRegistrationCloud
+        );
+      } catch (error) {
+        if (submissionInProgressRef.current === namespaceCreationKey) {
+          submissionInProgressRef.current = null;
+        }
+        if (!isCurrentSubmission()) return;
+        setCreationError(
+          t('Could not refresh Azure subscription metadata: {{message}}', {
+            message: error instanceof Error ? error.message : t('Unknown error'),
+          })
+        );
+        return;
+      }
+    } else if (registrationAbortRef.current?.signal.aborted) {
+      startProviderRegistration(
+        formData.subscription,
+        submissionRegistrationTenant,
+        submissionRegistrationCloud
+      );
+    }
+    const submissionNamespaceCreationKey = JSON.stringify([
+      capturedNamespaceSettingsKey,
+      submissionRegistrationTenant,
+      submissionRegistrationCloud,
+    ]);
+    clearTimeout(successTimeoutRef.current);
     /** @returns Nothing; releases only the still-current, mounted attempt's UI. */
     const resetCancelledState = () => {
-      if (isCurrentSubmission()) {
+      if (ownsSubmission()) {
+        creatingRef.current = false;
         setIsCreating(false);
         setCreationProgress('');
       }
     };
     const registration = registrationRef.current;
     const registrationController = registrationAbortRef.current;
+    submissionRegistrationAbortRef.current = registrationController;
     const registrationSignal = registrationController?.signal;
     let aborted = registrationSignal?.aborted === true;
     const onRegistrationAbort = () => {
@@ -537,6 +691,7 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
           projectName: formData.projectName,
         });
 
+      creatingRef.current = true;
       setIsCreating(true);
       setCreationError(null);
       setCreationWarnings([]);
@@ -585,7 +740,9 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
           // Kubernetes RBAC puts it in a RoleBinding in the manifest, Azure RBAC
           // puts it in an Azure role assignment and the manifest carries no
           // bindings at all.
+          if (aborted || !isCurrentTenant()) return;
           const manifestOptions = {
+            signal: registrationSignal,
             namespaceName: formData.projectName,
             cpuRequest: formData.cpuRequest,
             cpuLimit: formData.cpuLimit,
@@ -638,7 +795,7 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
             setCreationProgress(`${t('Granting cluster access')}...`);
           }
           for (const assignment of formData.userAssignments) {
-            if (aborted) return;
+            if (aborted || !isCurrentTenant()) return;
             const who = assignment.upn || assignment.displayName || assignment.objectId;
             if (!isEntraObjectId(assignment.objectId)) {
               arcWarnings.push(
@@ -652,6 +809,7 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
               principalId: assignment.objectId.trim(),
               subscriptionId: formData.subscription,
               principalType: 'User',
+              signal: registrationSignal,
               roles: computeArcProjectRoles({
                 subscriptionId: formData.subscription,
                 resourceGroup: formData.resourceGroup,
@@ -750,13 +908,16 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
         setCreationProgress(`${t('Initiating managed namespace creation')}...`);
         const requestOptions = {
           signal: registrationSignal,
-          tenantId: registrationTenant,
-          cloudName: registrationCloud,
+          tenantId: submissionRegistrationTenant,
+          cloudName: submissionRegistrationCloud,
         };
         const checkpoint = namespaceCreationRef.current;
-        if (checkpoint?.key !== namespaceCreationKey || checkpoint.stage !== 'completed') {
+        if (
+          checkpoint?.key !== submissionNamespaceCreationKey ||
+          checkpoint.stage !== 'completed'
+        ) {
           const namespaceResult =
-            checkpoint?.key === namespaceCreationKey && checkpoint.stage === 'accepted'
+            checkpoint?.key === submissionNamespaceCreationKey && checkpoint.stage === 'accepted'
               ? await checkpoint.creation.waitForCompletion({ signal: registrationSignal })
               : await createManagedNamespace({
                   ...requestOptions,
@@ -779,7 +940,7 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
                   onAccepted: creation => {
                     if (!aborted && isCurrentSubmission()) {
                       namespaceCreationRef.current = {
-                        key: namespaceCreationKey,
+                        key: submissionNamespaceCreationKey,
                         stage: 'accepted',
                         creation,
                       };
@@ -795,7 +956,10 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
             );
           }
           if (aborted || !isCurrentSubmission()) return;
-          namespaceCreationRef.current = { key: namespaceCreationKey, stage: 'completed' };
+          namespaceCreationRef.current = {
+            key: submissionNamespaceCreationKey,
+            stage: 'completed',
+          };
         }
 
         if (aborted) return;
@@ -883,12 +1047,14 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
           `${t('Namespace creation completed successfully! Adding user access')}...`
         );
 
+        if (aborted || !isCurrentTenant()) return;
         const roleResult = await assignRolesToNamespace({
           clusterName: formData.cluster,
           resourceGroup: formData.resourceGroup,
           namespaceName: formData.projectName,
           subscriptionId: formData.subscription,
           assignments: formData.userAssignments,
+          signal: registrationSignal,
           onProgress: msg => {
             if (!aborted) setCreationProgress(msg);
           },
@@ -973,17 +1139,19 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
       await Promise.race([creationPromise, timeoutPromise]);
       if (aborted || !isCurrentSubmission()) return;
 
+      creatingRef.current = false;
       terminalTrackedRef.current = true;
       safelyTrackFeature({ feature: 'aksd.project-create', status: 'succeeded' });
 
       // Store the timer id so the cleanup effect can cancel it if the component
       // unmounts before the 2 seconds elapse, preventing setState on an unmounted component.
       successTimeoutRef.current = window.setTimeout(() => {
-        if (registrationSignal?.aborted) {
+        if (!ownsSubmission()) return;
+        if (namespaceSettingsKeyRef.current !== capturedNamespaceSettingsKey) {
           resetCancelledState();
           return;
         }
-        if (!isCurrentSubmission()) return;
+        creatingRef.current = false;
         setIsCreating(false);
         setShowSuccessDialog(true);
       }, 2000);
@@ -1031,10 +1199,14 @@ export function useCreateAKSProjectWizard(): UseCreateAKSProjectWizardResult {
       // actionable details (e.g., the assignee that failed) are visible.
       // Sanitization is only applied to console logging above.
       setCreationError(rawErrorMessage || t('Failed to create project'));
+      creatingRef.current = false;
       setIsCreating(false);
       setCreationProgress('');
     } finally {
-      if (isCurrentSubmission()) submissionInProgressRef.current = null;
+      if (ownsSubmission()) submissionInProgressRef.current = null;
+      if (submissionRegistrationAbortRef.current === registrationController) {
+        submissionRegistrationAbortRef.current = null;
+      }
       registrationSignal?.removeEventListener('abort', onRegistrationAbort);
       // Clear the 10-minute guard timer so it cannot fire (and cause an unhandled
       // rejection) after creationPromise has already won the Promise.race.

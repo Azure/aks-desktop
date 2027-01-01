@@ -105,6 +105,380 @@ describe('waitForAzureRetry', () => {
 });
 
 describe('azRequest', () => {
+  test('brokers native requests without exposing a token to renderer fetch', async () => {
+    const requestInMainProcess = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      bodyText: JSON.stringify({ ok: true }),
+    });
+    const brokerCredential = {
+      getToken: vi.fn(() => {
+        throw new Error('raw token access is forbidden');
+      }),
+      canRequestInMainProcess: () => true,
+      requestInMainProcess,
+    };
+
+    await expect(
+      azRequest<{ ok: boolean }>({
+        url: 'https://management.azure.com/resource',
+        scope: 'https://management.core.windows.net//.default',
+        credential: brokerCredential as unknown as TokenCredential,
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(requestInMainProcess).toHaveBeenCalledOnce();
+    expect(requestInMainProcess.mock.calls[0][0]).toMatchObject({ timeoutMs: 60_000 });
+    expect(brokerCredential.getToken).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  test('passes request cancellation through the native broker', async () => {
+    let brokerSignal: AbortSignal | undefined;
+    const requestInMainProcess = vi.fn(
+      (_request, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          brokerSignal = signal;
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        })
+    );
+    const brokerCredential = {
+      getToken: vi.fn(),
+      canRequestInMainProcess: () => true,
+      requestInMainProcess,
+    };
+    const controller = new AbortController();
+    const reason = new Error('Selected tenant changed');
+    const pending = azRequestRaw({
+      url: 'https://management.azure.com/resource',
+      method: 'PUT',
+      body: {},
+      scope: 'https://management.core.windows.net//.default',
+      credential: brokerCredential as unknown as TokenCredential,
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(brokerSignal).toBeDefined());
+    controller.abort(reason);
+
+    await expect(pending).rejects.toBe(reason);
+    expect(requestInMainProcess.mock.calls[0][0]).toMatchObject({
+      method: 'PUT',
+      requestId: expect.any(String),
+    });
+    expect(brokerSignal?.aborted).toBe(true);
+  });
+
+  test('retries classified broker transport failures only for safe methods', async () => {
+    vi.useFakeTimers();
+    const transport = Object.assign(new Error('socket reset'), {
+      code: 'AZURE_BROKER_TRANSPORT',
+    });
+    const requestInMainProcess = vi
+      .fn()
+      .mockRejectedValueOnce(transport)
+      .mockResolvedValue({
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        bodyText: '{"ok":true}',
+      });
+    const brokerCredential = {
+      getToken: vi.fn(),
+      canRequestInMainProcess: () => true,
+      requestInMainProcess,
+    };
+
+    const pending = azRequestRaw({
+      url: 'https://management.azure.com/resource',
+      method: 'GET',
+      scope: 'https://management.core.windows.net//.default',
+      credential: brokerCredential as unknown as TokenCredential,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(pending).resolves.toMatchObject({ status: 200, data: { ok: true } });
+    expect(requestInMainProcess).toHaveBeenCalledTimes(2);
+
+    requestInMainProcess.mockClear().mockRejectedValueOnce(transport).mockResolvedValue({
+      status: 204,
+      headers: {},
+      bodyText: '',
+    });
+    const head = azRequestRaw({
+      url: 'https://management.azure.com/resource',
+      method: 'HEAD',
+      scope: 'https://management.core.windows.net//.default',
+      credential: brokerCredential as unknown as TokenCredential,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(head).resolves.toMatchObject({ status: 204 });
+    expect(requestInMainProcess).toHaveBeenCalledTimes(2);
+
+    requestInMainProcess.mockClear().mockRejectedValue(transport);
+    await expect(
+      azRequestRaw({
+        url: 'https://management.azure.com/resource',
+        method: 'PUT',
+        body: {},
+        scope: 'https://management.core.windows.net//.default',
+        credential: brokerCredential as unknown as TokenCredential,
+      })
+    ).rejects.toBe(transport);
+    expect(requestInMainProcess).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  });
+
+  test('does not retry a brokered response after the Azure account changes', async () => {
+    vi.useFakeTimers();
+    let accountGeneration = 1;
+    const requestInMainProcess = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 429,
+        headers: { 'retry-after': '0' },
+        bodyText: '',
+      })
+      .mockResolvedValue({
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        bodyText: '{"sensitive":"replacement account"}',
+      });
+    const brokerCredential = {
+      getToken: vi.fn(),
+      get accountGeneration() {
+        return accountGeneration;
+      },
+      canRequestInMainProcess: () => true,
+      requestInMainProcess,
+    };
+
+    const pending = azRequestRaw({
+      url: 'https://management.azure.com/resource',
+      credential: brokerCredential as unknown as TokenCredential,
+    });
+    await vi.waitFor(() => expect(requestInMainProcess).toHaveBeenCalledOnce());
+    accountGeneration++;
+    const rejection = expect(pending).rejects.toThrow('Azure account changed during request');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await rejection;
+    expect(requestInMainProcess).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  });
+
+  test('does not retry a brokered response after the subscription tenant changes', async () => {
+    vi.useFakeTimers();
+    let tenantGeneration = 1;
+    const requestInMainProcess = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 503,
+        headers: { 'retry-after': '0' },
+        bodyText: '',
+      })
+      .mockResolvedValue({
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        bodyText: '{"sensitive":"replacement tenant"}',
+      });
+    const brokerCredential = {
+      getToken: vi.fn(),
+      accountGeneration: 1,
+      get subscriptionTenantGeneration() {
+        return tenantGeneration;
+      },
+      canRequestInMainProcess: () => true,
+      requestInMainProcess,
+    };
+
+    const pending = azRequestRaw({
+      url: 'https://management.azure.com/resource',
+      credential: brokerCredential as unknown as TokenCredential,
+    });
+    await vi.waitFor(() => expect(requestInMainProcess).toHaveBeenCalledOnce());
+    tenantGeneration++;
+    const rejection = expect(pending).rejects.toThrow('Azure account changed during request');
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await rejection;
+    expect(requestInMainProcess).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  });
+
+  test.each(['accountGeneration', 'subscriptionTenantGeneration'] as const)(
+    'does not send a PUT when %s changes before the token wait resumes',
+    async field => {
+      const bound = {
+        accountGeneration: 1,
+        subscriptionTenantGeneration: 1,
+        getToken: async () => {
+          queueMicrotask(() => bound[field]++);
+          return { token: 'previous', expiresOnTimestamp: Date.now() + 3600_000 };
+        },
+      };
+      await expect(
+        azRequestRaw({ url: '/resource', method: 'PUT', body: {}, credential: bound })
+      ).rejects.toThrow('Azure account changed during request');
+      expect(mocks.fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  test('rejects an account transition from a CLI retry to the native broker', async () => {
+    vi.useFakeTimers();
+    let accountGeneration = 1;
+    let native = false;
+    const requestInMainProcess = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      bodyText: '{"sensitive":"replacement account"}',
+    });
+    const brokerCredential = {
+      getToken: credential.getToken,
+      get accountGeneration() {
+        return accountGeneration;
+      },
+      canRequestInMainProcess: () => native,
+      requestInMainProcess,
+    };
+    mocks.fetch.mockResolvedValueOnce(json(429, {}, { 'retry-after': '0' }));
+
+    const pending = azRequestRaw({
+      url: 'https://management.azure.com/resource',
+      credential: brokerCredential as unknown as TokenCredential,
+    });
+    await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledOnce());
+    native = true;
+    accountGeneration++;
+    const settled = pending.then(
+      () => new Error('request unexpectedly succeeded'),
+      (error: unknown) => error
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const error = await settled;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('Azure account changed during request');
+    expect(requestInMainProcess).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  test('does not retry unclassified broker failures', async () => {
+    const validation = new Error('Azure request destination is not allowed');
+    const requestInMainProcess = vi.fn().mockRejectedValue(validation);
+    const brokerCredential = {
+      getToken: vi.fn(),
+      canRequestInMainProcess: () => true,
+      requestInMainProcess,
+    };
+
+    await expect(
+      azRequestRaw({
+        url: 'https://management.azure.com/resource',
+        scope: 'https://management.core.windows.net//.default',
+        credential: brokerCredential as unknown as TokenCredential,
+      })
+    ).rejects.toBe(validation);
+    expect(requestInMainProcess).toHaveBeenCalledOnce();
+  });
+
+  test.each([204, 205])('preserves brokered %s responses with no body', async status => {
+    const brokerCredential = {
+      getToken: vi.fn(),
+      canRequestInMainProcess: () => true,
+      requestInMainProcess: vi.fn().mockResolvedValue({
+        status,
+        headers: {},
+        bodyText: '',
+      }),
+    };
+
+    await expect(
+      azRequestRaw({
+        url: 'https://management.azure.com/resource',
+        method: 'DELETE',
+        scope: 'https://management.core.windows.net//.default',
+        credential: brokerCredential as unknown as TokenCredential,
+      })
+    ).resolves.toMatchObject({ status, data: undefined });
+  });
+
+  test('drops broker response content for HEAD requests', async () => {
+    const brokerCredential = {
+      getToken: vi.fn(),
+      canRequestInMainProcess: () => true,
+      requestInMainProcess: vi.fn().mockResolvedValue({
+        status: 200,
+        headers: { 'content-length': '4' },
+        bodyText: 'test',
+      }),
+    };
+
+    await expect(
+      azRequestRaw({
+        url: 'https://management.azure.com/resource',
+        method: 'HEAD',
+        scope: 'https://management.core.windows.net//.default',
+        credential: brokerCredential as unknown as TokenCredential,
+      })
+    ).resolves.toMatchObject({ status: 200, data: undefined });
+  });
+
+  test.each(['a=1', ''])('preserves the explicit content type for brokered form %j', async form => {
+    const requestInMainProcess = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      bodyText: '{"ok":true}',
+    });
+    const brokerCredential = {
+      getToken: vi.fn(),
+      canRequestInMainProcess: () => true,
+      requestInMainProcess,
+    };
+
+    await azRequestRaw({
+      url: 'https://management.azure.com/resource',
+      method: 'POST',
+      scope: 'https://management.core.windows.net//.default',
+      body: new URLSearchParams(form),
+      contentType: 'application/x-www-form-urlencoded',
+      credential: brokerCredential as unknown as TokenCredential,
+    });
+
+    expect(requestInMainProcess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bodyText: form,
+        contentType: 'application/x-www-form-urlencoded',
+      }),
+      expect.any(AbortSignal)
+    );
+  });
+
+  test('rejects renderer credentials that return no token', async () => {
+    const missingToken = { getToken: vi.fn().mockResolvedValue(undefined) };
+
+    await expect(
+      azRequest({ url: '/resource', credential: missingToken as TokenCredential })
+    ).rejects.toThrow('No access token was returned');
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  test('returns a structured Azure error for a brokered 304 response', async () => {
+    const brokerCredential = {
+      getToken: vi.fn(),
+      canRequestInMainProcess: () => true,
+      requestInMainProcess: vi.fn().mockResolvedValue({
+        status: 304,
+        headers: {},
+        bodyText: '',
+      }),
+    };
+
+    await expect(
+      azRequestRaw({
+        url: 'https://management.azure.com/resource',
+        scope: 'https://management.core.windows.net//.default',
+        credential: brokerCredential as unknown as TokenCredential,
+      })
+    ).rejects.toMatchObject({ status: 304 });
+  });
+
   test('sends If-Match on conditional writes without replacing authentication', async () => {
     mocks.fetch.mockResolvedValue(json(202));
     await azRequestRaw({
@@ -144,6 +518,7 @@ describe('azRequest', () => {
       'https://management.azure.com/subscriptions/sub-1/resourceGroups?%24top=5&api-version=2021-04-01'
     );
     expect(init.method).toBe('GET');
+    expect(init.headers['x-ms-useragent']).toBe('AKS-DESKTOP');
     expect(init.headers.Authorization).toBe('Bearer fake-token');
     expect(credential.getToken).toHaveBeenCalledWith(
       'https://management.azure.com/.default',

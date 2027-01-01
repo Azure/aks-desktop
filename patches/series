@@ -5,4 +5,5 @@
 9972 source 9972-headlamp-disabled-plugin-theme-fallback.patch
 9973 source 9973-headlamp-app-coverage-types.patch
 9975 source 9975-headlamp-pluginctl-isolated-prepare.patch
+9978 source 9978-headlamp-aks-desktop-azure-oauth.patch
 10010 source 10010-headlamp-upstream-plugin-chinese-locales.patch

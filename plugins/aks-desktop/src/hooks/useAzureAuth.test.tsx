@@ -30,6 +30,36 @@ afterEach(() => {
 });
 
 describe('Azure authentication refresh', () => {
+  it('refreshes the authenticated state for the current scoped subscription', async () => {
+    const { result } = renderHook(() => useAzureAuth(), { wrapper });
+    await waitFor(() => expect(result.current.isChecking).toBe(false));
+    act(() =>
+      window.dispatchEvent(
+        new CustomEvent('azure-account-change', {
+          detail: { subscriptionIds: [signedIn.subscriptionId] },
+        })
+      )
+    );
+    expect(result.current).toEqual({ isLoggedIn: false, isChecking: true });
+    await waitFor(() => expect(result.current.isChecking).toBe(false));
+    expect(result.current).toMatchObject({ isLoggedIn: true });
+    expect(readStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores scoped credential notifications for another subscription', async () => {
+    const { result } = renderHook(() => useAzureAuth(), { wrapper });
+    await waitFor(() => expect(result.current.isChecking).toBe(false));
+    act(() =>
+      window.dispatchEvent(
+        new CustomEvent('azure-account-change', {
+          detail: { subscriptionIds: ['subscription-b'] },
+        })
+      )
+    );
+    expect(result.current).toMatchObject({ isLoggedIn: true, isChecking: false });
+    expect(readStatus).toHaveBeenCalledOnce();
+  });
+
   it.each(['azure-auth-update', 'azure-account-change'])(
     'blocks the previous account until a fresh %s check completes',
     async event => {

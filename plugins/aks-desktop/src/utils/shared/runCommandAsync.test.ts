@@ -10,6 +10,7 @@ interface MockCmd {
   stdout: { on: ReturnType<typeof vi.fn> };
   stderr: { on: ReturnType<typeof vi.fn> };
   on: ReturnType<typeof vi.fn>;
+  cancel: ReturnType<typeof vi.fn>;
 }
 
 function createMockCmd(): { cmd: MockCmd; handlers: Record<string, EventCallback> } {
@@ -29,6 +30,7 @@ function createMockCmd(): { cmd: MockCmd; handlers: Record<string, EventCallback
     on: vi.fn((event: string, cb: EventCallback) => {
       handlers[event] = cb;
     }),
+    cancel: vi.fn(),
   };
 
   return { cmd, handlers };
@@ -77,6 +79,33 @@ describe('runCommandAsync', () => {
     expect(result).toEqual({ stdout: '', stderr: 'some warning' });
   });
 
+  test('does not launch a command when its caller has already cancelled', async () => {
+    mockPluginRunCommand.mockClear();
+    const controller = new AbortController();
+    controller.abort('login cancelled');
+    await expect(runCommandAsync('az', ['login'], controller.signal)).resolves.toEqual({
+      stdout: '',
+      stderr: 'login cancelled',
+    });
+    expect(mockPluginRunCommand).not.toHaveBeenCalled();
+  });
+
+  test('cancels the child but retains the operation until it exits', async () => {
+    const { cmd, handlers } = createMockCmd();
+    mockPluginRunCommand.mockReturnValue(cmd);
+    const controller = new AbortController();
+
+    const promise = runCommandAsync('az', ['login'], controller.signal);
+    controller.abort();
+
+    expect(cmd.cancel).toHaveBeenCalledOnce();
+    handlers['exit'](130);
+    await expect(promise).resolves.toEqual({
+      stdout: '',
+      stderr: 'Command exited with code 130',
+    });
+  });
+
   test('populates stderr when exit code is non-zero and stderr is empty', async () => {
     const { cmd, handlers } = createMockCmd();
     mockPluginRunCommand.mockReturnValue(cmd);
@@ -100,7 +129,20 @@ describe('runCommandAsync', () => {
     handlers['exit'](2);
 
     const result = await promise;
-    expect(result.stderr).toBe('ERROR: bad-command is not a valid command');
+    expect(result.stderr).toBe(
+      'Command exited with code 2\nERROR: bad-command is not a valid command'
+    );
+  });
+
+  test('retains the failure marker for a warning-only failed logout', async () => {
+    const { cmd, handlers } = createMockCmd();
+    mockPluginRunCommand.mockReturnValue(cmd);
+    const promise = runCommandAsync('az', ['logout']);
+    handlers['stderr:data']('WARNING: cached session could not be removed');
+    handlers['exit'](1);
+    expect((await promise).stderr).toBe(
+      'Command exited with code 1\nWARNING: cached session could not be removed'
+    );
   });
 
   test('resolves with error message when error event fires', async () => {

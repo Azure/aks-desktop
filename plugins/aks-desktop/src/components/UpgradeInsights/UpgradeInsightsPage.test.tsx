@@ -19,7 +19,10 @@ const mocks = vi.hoisted(() => ({
     isChecking: false,
     username: 'first@example.test',
     tenantId: 'tenant',
+    subscriptionId: 'subscription-a',
   } as AzureAuthStatus,
+  readStatus: vi.fn(),
+  useAzureAuth: vi.fn(),
   subscriptions: vi.fn(),
   createProvider: vi.fn(),
 }));
@@ -31,10 +34,14 @@ vi.mock('@kinvolk/headlamp-plugin/lib', () => ({
       text.replace(/\{\{(\w+)\}\}/g, (_: string, key: string) => String(values?.[key] ?? '')),
   }),
 }));
-vi.mock('../../hooks/useAzureAuth', () => ({ useAzureAuth: () => mocks.auth }));
+vi.mock('../../hooks/useAzureAuth', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../hooks/useAzureAuth')>()),
+  useAzureAuth: mocks.useAzureAuth,
+}));
 vi.mock('../../hooks/usePreviewFeatures', () => ({
   usePreviewFeatures: () => ({ upgradeInsights: mocks.preview }),
 }));
+vi.mock('../../utils/azure/az-auth', () => ({ getLoginStatus: mocks.readStatus }));
 vi.mock('../../utils/azure/upgrade-insights', () => ({
   getUpgradeInsightSubscriptions: mocks.subscriptions,
   createUpgradeInsightsProvider: mocks.createProvider,
@@ -54,7 +61,6 @@ async function loadSubscriptions() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  localStorage.clear();
   mocks.preview = true;
   mocks.app = true;
   mocks.context = null;
@@ -63,13 +69,38 @@ beforeEach(() => {
     isChecking: false,
     username: 'first@example.test',
     tenantId: 'tenant',
+    subscriptionId: 'subscription-a',
   };
+  mocks.useAzureAuth.mockImplementation(() => mocks.auth);
+  mocks.readStatus.mockResolvedValue(mocks.auth);
   mocks.subscriptions.mockResolvedValue([subscription]);
   mocks.createProvider.mockReturnValue(provider());
 });
 afterEach(cleanup);
 
 describe('native Azure and preview gates', () => {
+  it('recovers from a scoped notification with the real authentication hook', async () => {
+    const { useAzureAuth } = await vi.importActual<typeof import('../../hooks/useAzureAuth')>(
+      '../../hooks/useAzureAuth'
+    );
+    mocks.useAzureAuth.mockImplementation(useAzureAuth);
+
+    renderPage();
+    expect(await screen.findByRole('checkbox', { name: /Test subscription/ })).toBeTruthy();
+    expect(mocks.readStatus).toHaveBeenCalledOnce();
+
+    act(() =>
+      window.dispatchEvent(
+        new CustomEvent('azure-account-change', {
+          detail: { subscriptionIds: ['SUBSCRIPTION-A'] },
+        })
+      )
+    );
+
+    await waitFor(() => expect(mocks.readStatus).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole('checkbox', { name: /Test subscription/ })).toBeTruthy();
+  });
+
   it('blocks disabled preview direct navigation before subscriptions or provider calls', () => {
     mocks.preview = false;
     renderPage();
@@ -116,6 +147,117 @@ describe('native Azure and preview gates', () => {
 });
 
 describe('inventory and account isolation', () => {
+  it.each(['azure-account-change', 'azure-subscription-tenant-change'])(
+    'refreshes a listed but unselected subscription on %s without discarding the workspace',
+    async event => {
+      const other = { id: 'subscription-b', name: 'Other subscription', tenantId: 'old' };
+      const updated = { ...other, tenantId: 'replacement' };
+      mocks.subscriptions
+        .mockResolvedValueOnce([subscription, other])
+        .mockResolvedValue([subscription, updated]);
+      const current = provider();
+      mocks.createProvider.mockReturnValueOnce(current);
+      renderPage();
+      await loadSubscriptions();
+      const table = await screen.findByRole('table');
+
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent(event, { detail: { subscriptionIds: ['SUBSCRIPTION-B'] } })
+        );
+      });
+      const otherCheckbox = screen.getByRole<HTMLInputElement>('checkbox', {
+        name: /Other subscription/,
+      });
+      await waitFor(() => expect(otherCheckbox.disabled).toBe(false));
+      expect(mocks.subscriptions).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('table')).toBe(table);
+      expect(current.listClusters).toHaveBeenCalledOnce();
+      expect(mocks.createProvider).toHaveBeenCalledOnce();
+
+      fireEvent.click(otherCheckbox);
+      fireEvent.click(screen.getByRole('button', { name: 'Load selected subscriptions' }));
+      expect(mocks.createProvider).toHaveBeenLastCalledWith([subscription, updated]);
+    }
+  );
+
+  it('prevents applying stale inventory during a refresh and after a failed read', async () => {
+    let fail!: (error: Error) => void;
+    mocks.subscriptions
+      .mockResolvedValueOnce([subscription])
+      .mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValue([{ ...subscription, tenantId: 'new' }]);
+    renderPage();
+    const checkbox = await screen.findByRole<HTMLInputElement>('checkbox', {
+      name: /Test subscription/,
+    });
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('azure-account-change', { detail: { subscriptionIds: [subscription.id] } })
+      );
+    });
+    expect(checkbox.disabled).toBe(true);
+    await act(async () => fail(new Error('Discovery failed')));
+    expect(checkbox.disabled).toBe(true);
+    expect(mocks.createProvider).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(checkbox.disabled).toBe(false));
+    await loadSubscriptions();
+    expect(mocks.createProvider).toHaveBeenCalledWith([{ ...subscription, tenantId: 'new' }]);
+  });
+
+  it.each(['azure-account-change', 'azure-subscription-tenant-change'])(
+    'retires an applied non-default subscription and reloads its binding on %s',
+    async event => {
+      const { useAzureAuth } = await vi.importActual<typeof import('../../hooks/useAzureAuth')>(
+        '../../hooks/useAzureAuth'
+      );
+      mocks.useAzureAuth.mockImplementation(useAzureAuth);
+      const first = provider({ listInsights: vi.fn().mockReturnValue(new Promise(() => {})) });
+      mocks.createProvider.mockReturnValueOnce(first);
+      renderPage();
+      await loadSubscriptions();
+      await waitFor(() => expect(first.listInsights).toHaveBeenCalled());
+      const signal = vi.mocked(first.listInsights).mock.calls[0][1]!;
+      const checkbox = screen.getByRole('checkbox', { name: /Test subscription/ });
+      fireEvent.click(checkbox);
+      const notify = (id: string) =>
+        act(() => {
+          window.dispatchEvent(new CustomEvent(event, { detail: { subscriptionIds: [id] } }));
+        });
+      notify('unrelated');
+      expect(signal.aborted).toBe(false);
+      expect(mocks.subscriptions).toHaveBeenCalledOnce();
+
+      const updated = { ...subscription, tenantId: 'replacement' };
+      let finish!: (bindings: (typeof subscription)[]) => void;
+      mocks.subscriptions.mockReturnValueOnce(new Promise(resolve => (finish = resolve)));
+      notify(subscription.id.toUpperCase());
+      expect(signal.aborted).toBe(true);
+      expect(screen.queryByRole('checkbox')).toBeNull();
+      expect(screen.getByRole('progressbar', { name: 'Loading subscriptions' })).toBeTruthy();
+      expect(mocks.readStatus).toHaveBeenCalledOnce();
+      await act(async () => finish([updated]));
+      await loadSubscriptions();
+      expect(mocks.createProvider).toHaveBeenLastCalledWith([updated]);
+      await screen.findByRole('table');
+    }
+  );
+
+  it('invalidates a selected subscription before it is applied', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Test subscription/ }));
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('azure-account-change', { detail: { subscriptionIds: [subscription.id] } })
+      );
+    });
+    const refreshed = await screen.findByRole('checkbox', { name: /Test subscription/ });
+    expect((refreshed as HTMLInputElement).checked).toBe(false);
+    expect(mocks.subscriptions).toHaveBeenCalledTimes(2);
+    expect(mocks.createProvider).not.toHaveBeenCalled();
+  });
+
   it.each(['azure-auth-update', 'azure-account-change'])(
     'discards the provider and aborts readiness on %s',
     async event => {

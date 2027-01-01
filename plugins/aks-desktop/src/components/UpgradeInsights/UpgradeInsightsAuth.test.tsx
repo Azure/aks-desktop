@@ -37,7 +37,7 @@ vi.mock('../../utils/azure/az-cli-core', () => ({
   isAzCliLoggedIn: vi.fn(),
   isAzError: (stderr: string) => stderr.includes('ERROR:'),
   isCliNotFoundError: () => false,
-  needsRelogin: () => false,
+  needsRelogin: (stderr: string) => /please run\s+['"]?az login/i.test(stderr),
 }));
 vi.mock('../../utils/azure/az-cli-path', () => ({
   getAzCommand: () => 'az',
@@ -129,9 +129,13 @@ describe('detected CLI account changes with the real authentication hook', () =>
     await waitFor(() => expect(api.generate).toHaveBeenCalledTimes(1));
     const signal = vi.mocked(api.generate).mock.calls[0][2]!;
     mocks.command.mockResolvedValue({ stdout: '', stderr: 'ERROR: Please run az login' });
+    const accountChanged = vi.fn();
+    window.addEventListener('azure-account-change', accountChanged);
     await act(async () => {
       await getLoginStatus();
     });
+    expect(accountChanged).toHaveBeenCalled();
+    window.removeEventListener('azure-account-change', accountChanged);
     expect(signal.aborted).toBe(true);
     await screen.findByRole('link', { name: 'Sign in to Azure' });
     await act(async () => complete(passed()));

@@ -2,11 +2,16 @@
 // Licensed under the Apache 2.0.
 
 import { isEntraObjectId, isUserPrincipalName } from '../shared/entraIdentifiers';
-import { getLoginStatus } from './az-auth';
+import { getLoginStatus, getSubscriptionLoginStatus } from './az-auth';
 import { getErrorMessage } from './az-cli-core';
 import { getAzureGraphEndpoints } from './az-cloud';
 import { azRequest, AzureRequestError } from './az-http';
-import { type AzCliCredential, createAzCliCredential } from './az-token';
+import {
+  type AzCliCredential,
+  createAzCliCredential,
+  getNativeSubscriptionTenant,
+} from './az-token';
+import { getNativeAccount } from './native-auth';
 
 // Preserve the existing search input contract; identifiers resolved below are not restricted.
 const ODATA_SAFE_QUERY_PATTERN = /^[a-zA-Z0-9@._ -]+$/;
@@ -14,12 +19,28 @@ const USER_FIELDS = 'id,displayName,mail,userPrincipalName';
 const SEARCH_LIMIT = 15;
 
 let generation = 0;
-let current: { identity: string; credential: AzCliCredential } | undefined;
+const contexts = new Map<string, { identity: string; credential: AzCliCredential }>();
+const subscriptionGenerations = new Map<string, number>();
 
-function clearContext() {
+function clearSubscriptionContext(subscriptionId: string) {
+  const key = subscriptionId.toLowerCase();
+  subscriptionGenerations.set(key, (subscriptionGenerations.get(key) ?? 0) + 1);
+  contexts.get(key)?.credential.clearCache();
+  contexts.delete(key);
+}
+
+function clearContext(event?: Event) {
+  if (event instanceof CustomEvent && Array.isArray(event.detail?.subscriptionIds)) {
+    for (const id of event.detail.subscriptionIds) {
+      if (typeof id !== 'string') continue;
+      clearSubscriptionContext(id);
+    }
+    return;
+  }
   generation++;
-  current?.credential.clearCache();
-  current = undefined;
+  subscriptionGenerations.clear();
+  for (const context of contexts.values()) context.credential.clearCache();
+  contexts.clear();
 }
 
 if (typeof window !== 'undefined') {
@@ -29,14 +50,27 @@ if (typeof window !== 'undefined') {
 
 /**
  * Resolves the selected CLI account before consulting any Graph credential cache.
+ * @param subscriptionId - Bind Graph to this subscription's tenant or use the default account.
  * @returns Named-cloud Graph routing and a credential isolated to the full account identity.
  * @throws For unavailable/incomplete accounts, invalid clouds or a concurrent account change.
  */
-async function getAzureGraphContext() {
-  const account = await getLoginStatus();
+async function getAzureGraphContext(subscriptionId?: string) {
+  const nativeAccount = getNativeAccount();
+  const account =
+    subscriptionId && nativeAccount
+      ? {
+          isLoggedIn: true,
+          ...nativeAccount,
+          subscriptionId,
+          tenantId: getNativeSubscriptionTenant(subscriptionId),
+        }
+      : subscriptionId
+      ? await getSubscriptionLoginStatus(subscriptionId)
+      : await getLoginStatus();
   if (!account.isLoggedIn) {
-    clearContext();
-    throw new Error(account.error ?? 'Not logged in to Azure CLI');
+    if (subscriptionId) clearSubscriptionContext(subscriptionId);
+    else clearContext();
+    throw new Error(account.error ?? 'Not logged in to Azure');
   }
   if (
     typeof account.username !== 'string' ||
@@ -45,14 +79,20 @@ async function getAzureGraphContext() {
     !account.tenantId ||
     !account.environmentName
   ) {
-    clearContext();
-    throw new Error('Current Azure CLI account is missing user, subscription, tenant or cloud');
+    if (subscriptionId) clearSubscriptionContext(subscriptionId);
+    else clearContext();
+    throw new Error('Current Azure account is missing user, subscription, tenant or cloud');
   }
 
   const observedGeneration = generation;
+  const subscriptionKey = account.subscriptionId.toLowerCase();
+  const subscriptionGeneration = subscriptionGenerations.get(subscriptionKey);
   const { endpoint, scope } = await getAzureGraphEndpoints(account.environmentName);
-  if (observedGeneration !== generation) {
-    throw new Error('Azure CLI account changed during Graph context lookup; retry the lookup');
+  if (
+    observedGeneration !== generation ||
+    subscriptionGeneration !== subscriptionGenerations.get(subscriptionKey)
+  ) {
+    throw new Error('Azure account changed during Graph context lookup; retry the lookup');
   }
   const identity = JSON.stringify([
     account.username,
@@ -62,9 +102,14 @@ async function getAzureGraphContext() {
     endpoint,
     scope,
   ]);
+  let current = contexts.get(subscriptionKey);
   if (current?.identity !== identity) {
     current?.credential.clearCache();
-    current = { identity, credential: createAzCliCredential(account.subscriptionId) };
+    current = {
+      identity,
+      credential: createAzCliCredential(account.subscriptionId),
+    };
+    contexts.set(subscriptionKey, current);
   }
   return { endpoint, scope, tenantId: account.tenantId, credential: current.credential };
 }
@@ -125,10 +170,12 @@ function parseUser(value: unknown): AzureADUser {
  * Only the first page is requested; suggestions are capped at 15.
  * @param query - Trimmed before use; fewer than two characters or characters outside
  * the existing ASCII letters/digits/`@._ -` allowlist return an empty success.
+ * @param subscriptionId - Directory selection for this search; defaults to the active account.
  * @returns Selected users, or an explicit failure for authentication, HTTP or payload errors.
  */
 export async function searchAzureADUsers(
-  query: string
+  query: string,
+  subscriptionId?: string
 ): Promise<{ success: boolean; users: AzureADUser[]; error?: string }> {
   if (!query || query.trim().length < 2) {
     return { success: true, users: [] };
@@ -142,7 +189,7 @@ export async function searchAzureADUsers(
 
   const escaped = trimmed.replace(/'/g, "''");
   try {
-    const context = await getAzureGraphContext();
+    const context = await getAzureGraphContext(subscriptionId);
     const url = new URL(`${context.endpoint}/v1.0/users`);
     url.searchParams.set(
       '$filter',
@@ -178,10 +225,12 @@ export async function searchAzureADUsers(
  *
  * Uses Graph in the CLI's default account without changing the selected account.
  * @param idOrUpn - Object ID or UPN, trimmed and validated before authentication.
+ * @param subscriptionId - Subscription whose tenant must contain the selected user.
  * @returns A complete selected user, or an explicit validation/authentication/HTTP failure.
  */
 export async function resolveAzureADUser(
-  idOrUpn: string
+  idOrUpn: string,
+  subscriptionId?: string
 ): Promise<{ success: boolean; user?: AzureADUser; error?: string }> {
   const trimmed = idOrUpn.trim();
 
@@ -193,7 +242,7 @@ export async function resolveAzureADUser(
   const identifier = trimmed.startsWith('$') ? trimmed.replace(/'/g, "''") : trimmed;
   const encoded = encodeURIComponent(identifier).replace(/'/g, '%27');
   try {
-    const context = await getAzureGraphContext();
+    const context = await getAzureGraphContext(subscriptionId);
     const usersUrl = `${context.endpoint}/v1.0/users`;
     const url = new URL(
       trimmed.startsWith('$') ? `${usersUrl}('${encoded}')` : `${usersUrl}/${encoded}`

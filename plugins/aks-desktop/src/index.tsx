@@ -27,6 +27,7 @@ import {
   AksHybridEdgeProxyMenuItem,
   AksHybridEdgeProxyStartDialog,
 } from './components/AksHybridEdge/AksHybridEdgeProxyControls';
+import AzureCliLoginPage from './components/AzureAuth/AzureCliLoginPage';
 import AzureLoginPage from './components/AzureAuth/AzureLoginPage';
 import AzureProfilePage from './components/AzureAuth/AzureProfilePage';
 import ClusterCapabilityCard from './components/ClusterCapabilityCard/ClusterCapabilityCard';
@@ -126,6 +127,15 @@ if (Headlamp.isRunningAsApp()) {
     useClusterURL: false,
     sidebar: 'HOME',
   });
+  registerSidebarEntry({
+    name: 'azure-cli-login',
+    url: '/azure/cli-login',
+    icon: 'mdi:console-line',
+    parent: 'azure-profile',
+    label: 'Azure CLI Sign-in',
+    useClusterURL: false,
+    sidebar: 'HOME',
+  });
 
   // Update Azure Account label based on login status
   let currentUsername: string | null = null;
@@ -217,6 +227,23 @@ if (Headlamp.isRunningAsApp()) {
       sidebar: 'HOME',
     },
     noAuthRequired: true, // This route doesn't require auth
+    useClusterURL: false,
+  });
+
+  registerRoute({
+    path: '/azure/cli-login',
+    component: () => (
+      <TelemetryErrorBoundary>
+        <AzureCliLoginPage />
+      </TelemetryErrorBoundary>
+    ),
+    name: 'Azure CLI Sign-in',
+    sidebar: {
+      sidebar: 'HOME',
+      item: 'azure-cli-login',
+    },
+    exact: true,
+    noAuthRequired: true,
     useClusterURL: false,
   });
 

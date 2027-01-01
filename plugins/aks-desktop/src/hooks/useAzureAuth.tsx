@@ -15,6 +15,27 @@ export interface AzureAuthStatus {
 }
 
 /**
+ * @param event - Global or subscription-scoped account notification.
+ * @param subscriptionId - Subscription currently shown, if known.
+ * @returns Whether the event is global or explicitly includes that subscription.
+ */
+export function isAzureAuthEventRelevant(event: Event, subscriptionId?: string): boolean {
+  if (!(event instanceof CustomEvent)) return true;
+  const scopedIds = Array.isArray(event.detail?.subscriptionIds)
+    ? event.detail.subscriptionIds
+    : event.detail && typeof event.detail.subscriptionId === 'string'
+    ? [event.detail.subscriptionId]
+    : undefined;
+  if (!scopedIds) return true;
+  return (
+    subscriptionId !== undefined &&
+    scopedIds.some(
+      (id: unknown) => typeof id === 'string' && id.toLowerCase() === subscriptionId.toLowerCase()
+    )
+  );
+}
+
+/**
  * Hook to check Azure authentication status
  * @param redirectToLogin - If true, redirects to /azure/login when not authenticated
  * @returns Authentication status
@@ -33,6 +54,8 @@ export function useAzureAuth(redirectToLogin = false): AzureAuthStatus {
   const redirectToLoginRef = useRef(redirectToLogin);
   redirectToLoginRef.current = redirectToLogin;
   const latestCheck = useRef(0);
+  const authStatusRef = useRef(authStatus);
+  authStatusRef.current = authStatus;
 
   const checkAuth = useCallback(async () => {
     const check = ++latestCheck.current;
@@ -88,7 +111,10 @@ export function useAzureAuth(redirectToLogin = false): AzureAuthStatus {
   useEffect(() => {
     checkAuth();
 
-    const handleAuthUpdate = () => checkAuth();
+    const handleAuthUpdate = (event: Event) => {
+      if (!isAzureAuthEventRelevant(event, authStatusRef.current.subscriptionId)) return;
+      checkAuth();
+    };
     window.addEventListener('azure-auth-update', handleAuthUpdate);
     window.addEventListener('azure-account-change', handleAuthUpdate);
     return () => {

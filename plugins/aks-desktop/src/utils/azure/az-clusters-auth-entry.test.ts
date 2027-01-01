@@ -23,6 +23,7 @@ const SUBSCRIPTION = '00000000-0000-4000-8000-00000000000a';
 const CLUSTER_ID = `/subscriptions/${SUBSCRIPTION}/resourceGroups/sample-rg/providers/Microsoft.ContainerService/managedClusters/sample-cluster`;
 const FOUND = { resourceId: CLUSTER_ID, resourceGroup: 'sample-rg' };
 const TOKEN_COMMAND = `account get-access-token --scope https://management.core.windows.net//.default -o json --subscription ${SUBSCRIPTION}`;
+const SCOPED_ACCOUNT_COMMAND = `account show -o json --subscription ${SUBSCRIPTION}`;
 const SIGNED_OUT: CliResult = { stdout: '', stderr: "Please run 'az login' to setup account." };
 
 /** Synthetic `az account show` output; the default subscription is never the requested one. */
@@ -37,7 +38,11 @@ const account = (name: string): CliResult => ({
 });
 
 let events: string[];
-let cli: { accountShow: () => CliResult | Promise<CliResult>; token: string };
+let cli: {
+  accountShow: () => CliResult | Promise<CliResult>;
+  token: string;
+  tenantId: string;
+};
 let clusters: unknown[];
 const count = (event: string) => events.filter(recorded => recorded === event).length;
 
@@ -45,13 +50,28 @@ beforeEach(() => {
   clearAzureTokenCaches();
   clearAzureCloudCache();
   events = [];
-  cli = { accountShow: () => account('a'), token: 'synthetic-token-a' };
+  cli = {
+    accountShow: () => account('a'),
+    token: 'synthetic-token-a',
+    tenantId: '00000000-0000-4000-8000-0000000000ea',
+  };
   clusters = [{ name: 'sample-cluster', id: CLUSTER_ID }];
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   mocks.runCommandAsync.mockImplementation(async (_command: string, args: string[]) => {
     const command = args.join(' ');
     events.push(command);
     if (command === 'account show -o json') return cli.accountShow();
+    if (command === SCOPED_ACCOUNT_COMMAND) {
+      const result = await cli.accountShow();
+      if (!result.stdout) return result;
+      return {
+        stdout: JSON.stringify({
+          ...JSON.parse(result.stdout),
+          id: SUBSCRIPTION,
+        }),
+        stderr: result.stderr,
+      };
+    }
     if (command === 'cloud show --output json') {
       const endpoints = {
         resourceManager: 'https://management.azure.com/',
@@ -61,7 +81,10 @@ beforeEach(() => {
     }
     if (command === TOKEN_COMMAND) {
       const expires_on = Math.floor(Date.now() / 1000) + 3600;
-      return { stdout: JSON.stringify({ accessToken: cli.token, expires_on }), stderr: '' };
+      return {
+        stdout: JSON.stringify({ accessToken: cli.token, expires_on, tenant: cli.tenantId }),
+        stderr: '',
+      };
     }
     throw new Error(`Unexpected CLI command: az ${command}`);
   });
@@ -124,7 +147,11 @@ test('returns empty-name absence without validation or I/O', async () => {
 test('uses a fresh replacement account token for an explicit subscription', async () => {
   await warmAccountA();
   events = [];
-  cli = { accountShow: () => account('b'), token: 'synthetic-token-b' };
+  cli = {
+    accountShow: () => account('b'),
+    token: 'synthetic-token-b',
+    tenantId: '00000000-0000-4000-8000-0000000000eb',
+  };
 
   await expect(getClusterResourceIdAndGroup('sample-cluster', SUBSCRIPTION)).resolves.toEqual(
     FOUND
@@ -132,6 +159,7 @@ test('uses a fresh replacement account token for an explicit subscription', asyn
   // The exact command list also proves no `account set` or `--tenant` selector was used.
   expect(events).toEqual([
     'account show -o json',
+    SCOPED_ACCOUNT_COMMAND,
     'cloud show --output json',
     TOKEN_COMMAND,
     'fetch Bearer synthetic-token-b',
@@ -160,10 +188,12 @@ test('keeps successful absence after an available observation', async () => {
 
   expect(events).toEqual([
     'account show -o json',
+    SCOPED_ACCOUNT_COMMAND,
     'cloud show --output json',
     TOKEN_COMMAND,
     'fetch Bearer synthetic-token-a',
     'account show -o json',
+    SCOPED_ACCOUNT_COMMAND,
     'fetch Bearer synthetic-token-a',
   ]);
 });

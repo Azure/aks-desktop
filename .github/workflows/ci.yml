@@ -347,6 +347,15 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Check Azure authentication branch coverage
+        if: matrix.plugin == 'aks-desktop'
+        run: npm run test:security-coverage
+
+      - name: Test packaged namespace manifest routing
+        if: matrix.plugin == 'aks-desktop'
+        working-directory: .
+        run: npm run test:namespace-manifest-runtime
+
   lint:
     name: Lint & Format (${{ matrix.plugin }})
     needs: find_changed_plugins

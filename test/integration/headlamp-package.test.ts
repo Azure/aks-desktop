@@ -376,6 +376,55 @@ test("AKS desktop checks its own releases unless the environment disables it", (
   );
 });
 
+test("AKS supplies its Azure OAuth scopes through the generated product manifest", () => {
+  const { createProductTemplate } = require(
+    path.join(PACKAGE_DIR, "src", "lib", "product-manifest.ts"),
+  );
+  const { validateBuildManifest } = require(
+    path.join(HEADLAMP_SOURCE_DIR, "app", "scripts", "build-manifest.ts"),
+  );
+  const configuration = rootManifest.headlamp.azureOAuth;
+  const publicCloud = configuration.clouds.find(
+    (cloud) => cloud.name === "AzureCloud",
+  );
+  const chinaCloud = configuration.clouds.find(
+    (cloud) => cloud.name === "AzureChinaCloud",
+  );
+  const oauthPolicies = rootManifest.headlamp.runCommands.filter((policy) =>
+    policy.privateCapabilities?.includes("azureOAuth"),
+  );
+  assert.equal(oauthPolicies.length, 2);
+  assert.deepEqual(
+    new Set(oauthPolicies.map((policy) => policy.environment)),
+    new Set(["development", "production"]),
+  );
+  for (const policy of oauthPolicies) {
+    assert.deepEqual(policy.plugins, [
+      { bundleName: "aks-desktop", packageName: "aks-desktop" },
+    ]);
+    assert.equal(
+      policy.pluginLocation,
+      policy.environment === "development" ? "development" : "shipped",
+    );
+  }
+  assert.ok(publicCloud);
+  assert.ok(chinaCloud);
+  assert.ok(
+    publicCloud.scopes.includes(
+      "https://prometheus.monitor.azure.com/.default",
+    ),
+  );
+  assert.ok(
+    chinaCloud.scopes.includes("https://prometheus.monitor.azure.cn/.default"),
+  );
+  for (const platform of ["linux", "darwin", "win32"]) {
+    const manifest = validateBuildManifest(
+      createProductTemplate(rootManifest, platform),
+    );
+    assert.deepEqual(manifest.azureOAuth, configuration);
+  }
+});
+
 test("the installed host provides the GitHub sign-in, callback and refresh bridge", () => {
   const electronFile = (name: string) =>
     fs.readFileSync(
@@ -401,6 +450,34 @@ test("the installed host provides the GitHub sign-in, callback and refresh bridg
   assert.doesNotMatch(provider, /GITHUB_OAUTH_CALLBACK|webContents\.send/);
   assert.doesNotMatch(provider, /Iv23liWWbvrfIrA6WWj5|aks-desktop/);
   assert.doesNotMatch(provider, /secure-storage\.json|safeStorage/);
+});
+
+test("the installed host brokers Azure requests without exposing bearer tokens", () => {
+  const preload = fs.readFileSync(
+    path.join(HEADLAMP_SOURCE_DIR, "app", "electron", "preload.ts"),
+    "utf8",
+  );
+  const provider = fs.readFileSync(
+    path.join(HEADLAMP_SOURCE_DIR, "app", "electron", "azureOAuth.ts"),
+    "utf8",
+  );
+  const facade = fs.readFileSync(
+    path.join(
+      HEADLAMP_SOURCE_DIR,
+      "frontend",
+      "src",
+      "plugin",
+      "azureOAuth.ts",
+    ),
+    "utf8",
+  );
+  assert.match(preload, /azureOAuth:[\s\S]*?request:/);
+  assert.doesNotMatch(preload, /azureOAuth:[\s\S]*?getToken:/);
+  assert.match(provider, /AZURE_OAUTH_REQUEST/);
+  assert.match(provider, /allowedRequestDestination/);
+  assert.doesNotMatch(provider, /accessToken: token\.token/);
+  assert.match(facade, /requestAzure/);
+  assert.doesNotMatch(facade, /getAzureToken/);
 });
 
 test("source builds use explicit, reviewed install scripts", () => {
@@ -1131,24 +1208,36 @@ test("shipped plugins use verified workspace and release sources", () => {
     enabledByDefault: true,
   });
   const catalog = (rootManifest.headlamp.plugins as any[]).find(
-    plugin => plugin.name === 'plugin-catalog'
+    (plugin) => plugin.name === "plugin-catalog",
   );
   assert.deepEqual(catalog, {
-    name: 'plugin-catalog',
-    packageName: '@headlamp-k8s/plugin-catalog',
+    name: "plugin-catalog",
+    packageName: "@headlamp-k8s/plugin-catalog",
     archive:
-      'https://github.com/headlamp-k8s/plugins/releases/download/plugin-catalog-0.5.0/headlamp-k8s-plugin-catalog-0.5.0.tar.gz',
-    sha256: '0b9888d6d83fa0db2f2cb1fc6d998c1b67bfdde37ef1b46ca82bb372f21119e7',
+      "https://github.com/headlamp-k8s/plugins/releases/download/plugin-catalog-0.5.0/headlamp-k8s-plugin-catalog-0.5.0.tar.gz",
+    sha256: "0b9888d6d83fa0db2f2cb1fc6d998c1b67bfdde37ef1b46ca82bb372f21119e7",
     enabledByDefault: true,
   });
-  assert.equal(rootManifest.scripts['install:all'], 'tsx ./build/install-dependencies.ts');
-  assert.equal(rootManifest.scripts['headlamp:install'], 'tsx ./build/install-headlamp-desktop.ts');
-  assert.match(rootManifest.scripts['plugin:install'], /^npm ci --prefix /);
-  assert.match(rootManifest.scripts['plugin:install'], /--prefer-offline --no-audit --no-fund$/);
-  assert.equal(rootManifest.scripts['ai-assistant:install'], undefined);
-  assert.equal(rootManifest.scripts['ai-assistant:build'], undefined);
-  assert.match(rootManifest.scripts['i18n:collect'], /plugin:install-releases/);
-  assert.match(rootManifest.scripts['headlamp:translations'], /distribute-packaged/);
+  assert.equal(
+    rootManifest.scripts["install:all"],
+    "tsx ./build/install-dependencies.ts",
+  );
+  assert.equal(
+    rootManifest.scripts["headlamp:install"],
+    "tsx ./build/install-headlamp-desktop.ts",
+  );
+  assert.match(rootManifest.scripts["plugin:install"], /^npm ci --prefix /);
+  assert.match(
+    rootManifest.scripts["plugin:install"],
+    /--prefer-offline --no-audit --no-fund$/,
+  );
+  assert.equal(rootManifest.scripts["ai-assistant:install"], undefined);
+  assert.equal(rootManifest.scripts["ai-assistant:build"], undefined);
+  assert.match(rootManifest.scripts["i18n:collect"], /plugin:install-releases/);
+  assert.match(
+    rootManifest.scripts["headlamp:translations"],
+    /distribute-packaged/,
+  );
 });
 
 test("aks-mcp remains retired from AKS Desktop product policy and tools", () => {
@@ -1232,22 +1321,23 @@ test("AKS product policy owns development and production command grants", () => 
     productGrants.some(
       (grant) =>
         grant.tool === "az" &&
-        grant.args[0] === "identity" &&
+        grant.args[0] === "version" &&
         grant.allowTrailingArgs,
     ),
-    "Missing az identity command grant",
+    "Missing az version command grant",
   );
   for (const group of [
     "ad",
+    "aks",
     "alerts-management",
     "config",
     "extension",
     "feature",
     "graph",
     "group",
+    "identity",
     "monitor",
     "rest",
-    "version",
     "vm",
   ]) {
     assert.equal(
